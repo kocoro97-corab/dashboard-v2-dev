@@ -54,10 +54,21 @@ function storage({category,verified,versionChanged,publicOnly,finalProof,userSco
  if(publicOnly!==true||versionChanged!==true||!FINAL.has(category)||finalProof!==true)return 'skip';
  return 'save-confirmed';
 }
-function analysis({verified,changedInputs=[],affectedKeys=[],alreadyComputed=false}={}){
- if(verified!==true||!Array.isArray(changedInputs)||!Array.isArray(affectedKeys))return 'withhold';
+function analysis({verified,changedInputs=[],affectedKeys=[],impactVerified=false,alreadyComputed=false,
+                   sourceHash,previousSourceHash,methodVersion,previousMethodVersion}={}){
+ if(verified!==true||!Array.isArray(changedInputs)||!Array.isArray(affectedKeys)||
+    !changedInputs.every(validId)||!affectedKeys.every(validId))return 'withhold';
  if(!alreadyComputed)return 'compute';
- return changedInputs.length&&affectedKeys.length?'recompute-affected':'reuse';
+ const hasHashes=sourceHash!==undefined||previousSourceHash!==undefined;
+ const hashOK=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+ if(hasHashes&&(!hashOK(sourceHash)||!hashOK(previousSourceHash)))return 'withhold';
+ const hasMethod=methodVersion!==undefined||previousMethodVersion!==undefined;
+ if(hasMethod&&(!validId(methodVersion)||!validId(previousMethodVersion)))return 'withhold';
+ if(hasMethod&&methodVersion!==previousMethodVersion)return 'compute';
+ const changed=changedInputs.length>0||hasHashes&&sourceHash!==previousSourceHash;
+ if(!changed)return 'reuse';
+ if(affectedKeys.length)return 'recompute-affected';
+ return impactVerified===true?'reuse':'withhold';
 }
 function screen({revision,shownRevision,verified,datedPrevious,waiting,failed}={}){
  if(verified===true&&validId(revision)&&revision!==shownRevision)return 'replace-verified';
@@ -90,12 +101,23 @@ function resumeMarketSymbols(requested,received,now=Date.now(),{publicFutures=fa
    (id==='k3'||id==='k4'?publicFutures===true:/^[A-Z0-9^][A-Z0-9.=-]{0,31}$/.test(id)&&id!=='TICK')&&
    ageExpired(received?.[id],marketQuoteTtl(id),now)).slice(0,24);
 }
+// A dated receipt supports view reuse, not a claim of close/finality.
+function marketQuoteRequest({id,category,marketState='unknown',received,usable,force=false,now=Date.now()}={}){
+ const maxAge=marketQuoteTtl(id);
+ if(force||usable!==true||!validTime(received)||received===0||received>now)return 'revalidate';
+ if(!['regular','closed','extended'].includes(marketState)||!['indices','quotes'].includes(category))
+  return ageExpired(received,maxAge,now)?'revalidate':'reuse';
+ const decision=request({category,trigger:'automatic',now,marketState,verifiedAt:received,
+   integrity:true,currentScope:'market-quote',storedScope:'market-quote'});
+ // Preserve the original per-symbol TTL during an ordinary open session.
+ return decision==='defer'?'defer':ageExpired(received,maxAge,now)?'revalidate':'reuse';
+}
 function balanceRefreshDue(received,now=Date.now()){
  if(!validTime(received)||received===0||!validTime(now)||now<received)return false;
  const kst=9*60*60*1000;
  return Math.floor((now+kst)/DAY)>Math.floor((received+kst)/DAY);
 }
-const api=Object.freeze({TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,resumeMarketSymbols,balanceRefreshDue});
+const api=Object.freeze({TTL_MS,level,request,storage,analysis,screen,observationScope,ageExpired,marketQuoteTtl,marketQuoteRequest,resumeMarketSymbols,balanceRefreshDue});
 if(typeof module==='object'&&module.exports)module.exports=api;
 else root.MYInvestDataFreshnessPolicyV1=api;
 })(globalThis);
