@@ -1,1 +1,1 @@
-{"myinvestDevelopmentOnly": true, "authOnly": false, "publicMarketCapable": true, "nhAccountQueries": false, "storageWrites": false, "screenInspection": true, "sourceBranch": "fix/krx-bounded-retry-1207", "sourceCommit": "be4dd4edae252c549152ce74e6726144600a02b4"}
+{"myinvestDevelopmentOnly": true, "authOnly": false, "publicMarketCapable": true, "nhAccountQueries": false, "storageWrites": false, "screenInspection": true, "sourceBranch": "fix/dev-market-usable-first-1208", "sourceCommit": "7cb89fc9fb5b6957b23d4eaa96007606496750cc"}
