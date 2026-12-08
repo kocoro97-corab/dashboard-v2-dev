@@ -1,1 +1,1 @@
-{"myinvestDevelopmentOnly": true, "authOnly": false, "publicMarketCapable": true, "nhAccountQueries": false, "storageWrites": false, "screenInspection": true, "sourceBranch": "fix/krx-official-shared-pages-1208", "sourceCommit": "a62e332cb8cef9c082d246fc74703eb84f083508"}
+{"myinvestDevelopmentOnly": true, "authOnly": false, "publicMarketCapable": true, "nhAccountQueries": false, "storageWrites": false, "screenInspection": true, "sourceBranch": "fix/public-idle-unified-1208", "sourceCommit": "1d478f407ff1b028d66fbfa6b00208ba8b520138"}
