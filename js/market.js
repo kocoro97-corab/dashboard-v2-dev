@@ -29,7 +29,7 @@ async function nhFetch(items,{signal}={}){
     return{ok:true,data:j.data,errors};
   }catch(e){
     const timedOut=e&&e.name==='AbortError';
-    return{ok:false,msg:timedOut?'NH 중계 시간 초과':'NH 중계 통신 실패',code:timedOut?'NH_TIMEOUT':'NH_NETWORK_ERROR',layer:'browser'};
+    return{ok:false,msg:timedOut?'NH 중계 시간 초과':'NH 중계 통신 실패',code:timedOut?'NH_TIMEOUT':'NH_NETWORK_ERROR',layer:'browser',stage:futureLinkFailure(e?.code,e?.http,timedOut?'transport_error':'unverified_response')};
   }finally{clearTimeout(timeout);signal?.removeEventListener('abort',cancel)}
 }
 const FUTURE_SAFE_CODES=new Set('NH_NO_PRICE NH_CONTRACT NH_CONTRACT_CODE NH_CONTRACT_NAME NH_CONTRACT_EXPIRY NH_OBSERVATION NH_STALE NH_TOKEN NH_RSP NH_HTTP NH_NETWORK NH_TIMEOUT NH_UPSTREAM NH_IDENTITY_UNVERIFIED NH_IDENTITY_AMBIGUOUS NH_SYMBOL_MISMATCH NH_REFERENCE_UNAVAILABLE NH_REFERENCE_INVALID NH_NO_BLOCK NH_UNSUPPORTED NH_PATH NH_CURRENCY_MISMATCH'.split(' '));
@@ -86,17 +86,32 @@ function previousNhFutureForDisplay(id,now=Date.now()){
  if(r.receivedAt>now||now-r.receivedAt>=Math.min(120000,ttl*2)||!validNhFutureContract(r,now)){lastNhFuture.delete(id);return null;}
  return {price:r.p,observedAt:r.observedAt,receivedAt:r.receivedAt};
 }
+function traceFuture(source,target,outcome){
+ if(window.MYINVEST_TRANSPORT_CONFIG?.devSession!==true)return;
+ const hash=window.location?.hash;
+ const page=!hash||hash==='#/home'?'home':hash==='#/market'?'market':null;
+ if(page)window.MYInvestWebPerformance?.futureValidation?.(page,source,target,outcome);
+}
+// Diagnostics describe the observed browser/relay boundary, not provider receipt.
+function futureLinkFailure(code,http,fallback='unverified_response'){
+ if(http===401||http===403||['AUTH_REQUIRED','NH_AUTH_MISSING','RELAY_AUTH_REQUIRED'].includes(code))return 'auth_denied';
+ if(['READ_QUEUE_FULL','READ_COOLDOWN','RELAY_BUSY','RELAY_RATE_LIMIT'].includes(code)||http===429)return 'relay_deferred';
+ if(['NH_RESPONSE_INVALID','NH_DATA_INVALID','RELAY_RESPONSE_INVALID','RELAY_NON_JSON'].includes(code))return 'malformed_response';
+ if(['RELAY_UPSTREAM_NETWORK','FRONTEND_NETWORK','READ_TIMEOUT','NH_NETWORK_ERROR','NH_TIMEOUT'].includes(code))return 'transport_error';
+ if(Number.isInteger(http)&&http>=400&&http<=599)return 'relay_http_error';
+ return fallback;
+}
 async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
   const ids=[...new Set(requested.filter(id=>Object.prototype.hasOwnProperty.call(NHF,id)))],t=hms(new Date());if(!ids.length)return {ok:0,fail:0};
   const guard=typeof publicReadScope==='function'?publicReadScope(isCurrent):()=>true;
   const current=()=>guard()&&!signal?.aborted;
   if(!current())return {ok:0,fail:0,discarded:true};
   const scope=LS('invest_session_token'),r=await nhFetch(ids.map(id=>({k:id,t:'fut',c:NHF[id]})),{signal});if(scope!==LS('invest_session_token')||!current())return {ok:0,fail:0,discarded:true};
-  if(!r.ok){ids.forEach(id=>{retainNhFutureOnFailure(id,r.code,r.http);delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
+  if(!r.ok){ids.forEach(id=>{traceFuture('nh',id,r.stage||futureLinkFailure(r.code,r.http));retainNhFutureOnFailure(id,r.code,r.http);delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
   let ok=0;const ds=[],er=[];
   ids.forEach(id=>{const d=r.data[id],validObservation=d&&Number.isFinite(d.observedAt)&&d.observedAt>0&&d.observedAt<=Date.now()+300000&&Date.now()-d.observedAt<=4*86400000;
-    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null};SRC[id]='H';QT[id]=Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
-    else{const providerError=(r.errors||{})[id];retainNhFutureOnFailure(id,providerError||(!d?'NH_NO_PRICE':'REJECTED_DATA'));delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,providerError||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validNhFutureContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
+    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null};SRC[id]='H';QT[id]=Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);traceFuture('nh',id,'applied_memory');ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
+    else{const providerError=(r.errors||{})[id];traceFuture('nh',id,!d?'missing_payload':id==='k4'&&!validObservation?'invalid_observation':![d.p,d.prev].every(v=>Number.isFinite(v)&&v>0)?'invalid_quote':'invalid_contract');retainNhFutureOnFailure(id,providerError||(!d?'NH_NO_PRICE':'REJECTED_DATA'));delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,providerError||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validNhFutureContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
   NH_STATUS='선물 '+ok+'/'+ids.length+' 성공 · '+t+(ds.length?' · '+ds.join(' '):'')+(er.length?' · 실패 '+er.join(' / '):'');
   return{ok:ok,fail:ids.length-ok};
 }
@@ -131,19 +146,21 @@ async function fillFutures(skip,requested=Object.keys(FUT),{isCurrent,signal}={}
   const scope=publicReadScope(isCurrent),current=()=>scope()&&!signal?.aborted;let ok=0,fail=0;
   await Promise.all(requested.filter(id=>Object.hasOwn(FUT,id)&&!(skip&&skip.has(id))).map(async id=>{
     const t=hms(new Date());
+    let failure;
     try{
-      const j=await getJSON('https://finance.daum.net/api/home/sec?path='+encodeURIComponent('/api/futures/'+FUT[id]),signal?{signal}:undefined);
+      const j=await getJSON('https://finance.daum.net/api/home/sec?path='+encodeURIComponent('/api/futures/'+FUT[id]),{signal,onReadFailure:stage=>{failure=stage}});
+
       if(!current())return;
       const p=j&&nnum(j.tradePrice),prev=j&&nnum(j.prevClosingPrice);
-      if(p==null||prev==null)throw 0;
+      if(p==null||prev==null){failure??=j?'invalid_quote':'unverified_response';throw 0;}
       const k=j.kospi200&&nnum(j.kospi200.tradePrice);
       FQ[id]={p:p,prev:prev,basis:k!=null?p-k:null,t:t};FST[id]='';ok++;
       // Canonical read adapter for the V2 market cards; keep legacy FQ intact.
       Q[id]={p,prev};SRC[id]='D';QT[id]=Date.now();
        // NH can fail before the verified Daum fallback succeeds: clear the resolved visible quote error.
        // Contract/expiry remain unverified and source remains Daum (never claim NH recovery).
-       rootFutureStatus(id,null);
-    }catch(e){if(current()){FST[id]='수신 실패 · '+t;fail++}}
+       rootFutureStatus(id,null);traceFuture('daum',id,'display_only');
+    }catch(e){if(current()){traceFuture('daum',id,failure||'unverified_response');FST[id]='수신 실패 · '+t;fail++}}
   }));
   return{ok:ok,fail:fail};
 }
@@ -164,28 +181,31 @@ function publicReadScope(isCurrent){
 async function getTxt(targetUrl,options={}){
   const relay=typeof DashboardTransport!=='undefined'&&DashboardTransport.isRelay();
   const proxy=MYP();
-  if(!relay&&!proxy)return null;
+  if(!relay&&!proxy){options.onReadFailure?.('unverified_response');return null;}
   const fullUrl=proxy+(proxy.includes('?')?'&':'?')+'url='+encodeURIComponent(targetUrl);
   let t=null;
   try{
     const c=relay||options.signal?null:new AbortController();t=c?setTimeout(()=>c.abort(),9000):null;
     const signal=options.signal||c?.signal;
-    const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false};
+    const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false,...(options.dailyForce===true?{dailyForce:true}:{})};
     const read=typeof DashboardTransport!=='undefined'?(options.marketCore?DashboardTransport.marketPublicRead??DashboardTransport.publicRead:DashboardTransport.publicRead):null;
     const r=await (read?read(targetUrl,requestOptions):fetch(fullUrl,{signal}));
     if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;return x}}
+    options.onReadFailure?.(r.ok?'missing_payload':futureLinkFailure(null,r.status));
     NET.fail++;
   }catch(e){
     if(options.signal?.aborted||['SESSION_CHANGED','READ_CANCELLED'].includes(e?.code))return null;
+    options.onReadFailure?.(futureLinkFailure(e?.code,e?.http,e?.name==='AbortError'||e instanceof TypeError?'transport_error':'unverified_response'));
     if(e?.code!=='READ_COOLDOWN')NET.fail++;
     const family=String(targetUrl).startsWith('https://news.google.com/')?'뉴스':String(targetUrl).startsWith('https://query1.finance.yahoo.com/')?'Yahoo OHLCV':String(targetUrl).startsWith('https://m.stock.naver.com/api/stocks/theme')?'네이버 테마':'공개 시세';
     const safe=new Set(['AUTH_REQUIRED','RELAY_PUBLIC_URL_DENIED','RELAY_PUBLIC_FAILED','RELAY_RATE_LIMIT','RELAY_BUSY','READ_COOLDOWN','RELAY_UPSTREAM_NETWORK','RELAY_REDIRECT_DENIED','RELAY_GAS_ACCESS_REQUIRED','RELAY_TARGET_MISMATCH','RELAY_ACCESS_CLOSED']);
     NET.log.push(family+' · '+(safe.has(e?.code)?e.code:e?.name==='AbortError'?'TIMEOUT':'NETWORK_OR_RESPONSE')+(Number.isInteger(e?.http)&&e.http>=100&&e.http<=599?' · HTTP '+e.http:''));
     if(NET.log.length>30)NET.log.shift();
+    if(options.throwReadError===true)throw e;
   }finally{if(t!==null)clearTimeout(t)}
   return null;
 }
-async function getJSON(u,options={}){const x=await getTxt(u,options);try{return JSON.parse(x)}catch(e){return null}}
+async function getJSON(u,options={}){const x=await getTxt(u,options);try{return JSON.parse(x)}catch(e){options.onReadFailure?.('malformed_response');return null}}
 
 function openDg(){const relay=typeof DashboardTransport!=='undefined'&&DashboardTransport.isRelay();$('dgs').textContent='성공 '+NET.ok+'회 · 실패 '+NET.fail+'회'+(relay?' · 중계 연결':'');$('dgl').textContent=['NH 나무증권: '+NH_STATUS,'출처별 수신: '+srcSummary(Object.keys(Q)),'--- 통신 기록'].concat(NET.log.length?NET.log:['기록 없음']).join('\n');$('dgp').value=relay?window.MYINVEST_TRANSPORT_CONFIG.endpoint:MYP();$('dgp').readOnly=relay;const save=$('saveProxyBtn');if(save)save.disabled=relay;$('dg').classList.add('on')}
 function closeDg(){$('dg').classList.remove('on')}
@@ -266,9 +286,15 @@ async function fillNaver(want,fr,onQuote=null,{includeFlow=true,forceFlow=false,
   return n;
 }
 
-async function quote(s,signal){
-  const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d',signal?{signal}:undefined);
-  const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;if(!m||String(m.symbol||'').toUpperCase()!==s.toUpperCase()||!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0)return null;
+async function quote(s,signal,report){
+  let failure;
+  const j=await getJSON('https://query1.finance.yahoo.com/v8/finance/chart/'+encodeURIComponent(s)+'?interval=1d&range=1d',
+    report?{signal,onReadFailure:stage=>{failure=stage}}:signal?{signal}:undefined);
+  const m=j&&j.chart&&j.chart.result&&j.chart.result[0]&&j.chart.result[0].meta;
+  if(!m){report?.(failure||(j?'missing_payload':'unverified_response'));return null;}
+  if(String(m.symbol||'').toUpperCase()!==s.toUpperCase()){report?.('identity_mismatch');return null;}
+  if(!Number.isFinite(m.regularMarketPrice)||m.regularMarketPrice<=0){report?.('invalid_quote');return null;}
+  report?.('validated');
   return{p:m.regularMarketPrice,prev:m.chartPreviousClose!=null?m.chartPreviousClose:m.previousClose,observedAt:Number.isFinite(m.regularMarketTime)?m.regularMarketTime*1000:null};
 }
 const KY={};
@@ -280,12 +306,12 @@ async function fillQuotes(list,onQuote=null,schedule=fn=>fn(),signal,isCurrent){
     while(i<list.length){
       if(!current()||signal?.aborted)return;
       const c=list[i++];
-      const q=await schedule(()=>current()&&!signal?.aborted?(isKR(c)?quoteKR(c,signal,current):quote(c,signal)):null);
+      const q=await schedule(()=>current()&&!signal?.aborted?(isKR(c)?quoteKR(c,signal,current):quote(c,signal,outcome=>{if(c.endsWith('=F')&&current()&&!signal?.aborted)traceFuture('yahoo',c,outcome)})):null);
       if(!current()||signal?.aborted)return;
       if(q){
         const last=Q[c]?.observedAt;
-        if(Number.isFinite(last)&&Number.isFinite(q.observedAt)&&q.observedAt<last)continue;
-        Q[c]=q;SRC[c]='Y';QT[c]=Date.now();if(typeof onQuote==='function')onQuote(c);
+        if(Number.isFinite(last)&&Number.isFinite(q.observedAt)&&q.observedAt<last){if(c.endsWith('=F'))traceFuture('yahoo',c,'older_observation');continue;}
+        Q[c]=q;SRC[c]='Y';QT[c]=Date.now();if(c.endsWith('=F'))traceFuture('yahoo',c,'applied_memory');if(typeof onQuote==='function')onQuote(c);
       }else if(Q[c])Q[c].refreshFailed=true;
     }
   }));
@@ -429,11 +455,16 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
       const nh=hasNH?await fillNH(requestedNH,options):none;
       if(!current()||cooling())return {nh,fu:none};
       if(homeOnly&&(nh.ok||nh.fail))firstQuote();
+      if(devGlobal&&nh.ok)for(const id of requestedNH)if(Q[id]&&Q[id]!==priorFutures.get(id))firstQuote(id);
       const fu=daum.length?await fillFutures(new Set(Object.keys(NQ)),daum,options):none;
       if(homeOnly&&current()&&!cooling()&&fu.ok)firstQuote();
+      if(devGlobal&&current()&&!cooling()&&fu.ok)for(const id of daum)if(Q[id]&&Q[id]!==priorFutures.get(id))firstQuote(id);
       return {nh,fu};
     };
-    const early=homeOnly&&!resumeOnly&&dueFutures.length>0;
+    // Home and the verified development market screen share the same
+    // transport budget. Enqueue the existing NH lane after the first public
+    // group starts; a stalled unrelated equity feed must not prevent admission.
+    const early=(homeOnly||devGlobal)&&!resumeOnly&&dueFutures.length>0;
     let futureJob;
     const startFutures=()=>{futureJob??=Promise.allSettled([readFutures()]);};
     const restoreFinal=!force&&krState==='closed'?async symbols=>{
@@ -447,11 +478,11 @@ async function refreshMarket(requested=[],{resumeOnly=false,homeOnly=false,homeR
     const publicJob=refreshPublicQuoteLanes(due,firstQuote,{restoreFinal,includeFlow:!resumeOnly&&!homeOnly&&(force||krState!=='closed'),forceFlow:force,signal:gate?.signal,isCurrent:current,homeRegion:homeOnly&&!resumeOnly?homeRegion:null,onPriorityStarted:early?startFutures:null});
     let nh=none,fu=none;
     if(early){
-      try{await publicJob;}finally{if(futureJob){
-        const [result]=await futureJob;
-        if(result.status==='fulfilled')({nh,fu}=result.value);
-        else if(current()&&!cooling())throw result.reason;
-      }}
+      const lanes=await bounded(Promise.all([publicJob,futureJob]));
+      if(lanes===stopped)return stoppedResult();
+      const result=lanes[1]?.[0];
+      if(result?.status==='fulfilled')({nh,fu}=result.value);
+      else if(result?.status==='rejected'&&current()&&!cooling())throw result.reason;
     }else{
       if(await bounded(publicJob)===stopped)return stoppedResult();
       if(current()&&!cooling()){
