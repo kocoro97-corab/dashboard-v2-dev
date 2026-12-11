@@ -21,6 +21,42 @@
     },Math.min(2147483647,Math.max(0,remaining)+25));
   }
   const publicReadDeferred=()=>{if(!deferredRetryUsed){deferredPublic=true;resumeDeferredPublic()}};
+  // Shared public dataset loaders. Each reuses the existing shared job or cache, so a later
+  // menu (or the background queue) reuses the result instead of reading again.
+  // Account data is never defined here.
+  const hub=root.MYInvestDataHub;
+  hub?.define('themes.day',async({signal,count})=>{
+    if(signal?.aborted||!ctx.publicConnected())return 'skipped';
+    const fresh=typeof THM_STATUS!=='undefined'&&THM_STATUS?.kind==='ready'&&typeof THM!=='undefined'&&THM.length>0&&Date.now()-THM_AT<hub.datasets['themes.day'].ttl;
+    if(fresh){count('reused');return true}
+    // Today's verified record in the existing IndexedDB day cache is reused by the sectors menu.
+    if(ctx.development()){
+      const at=Date.now(),session=root.MYInvestDataFreshnessPolicyV1?.observationScope?.('KR',at);
+      const stored=session?await root.MYInvestFinalPublicSeriesIdbV1?.readKrDay?.('theme',session)?.catch?.(()=>null):null;
+      if(signal?.aborted)return 'skipped';
+      if(stored&&root.MYInvestSectorPublicPreviewV1?.krDayFresh?.(stored,session,at)===true){count('reused');return true}
+    }
+    count('requests');
+    const kind=await ctx.sectors(false);
+    return kind==='ready'?true:kind==='partial'?'partial':false;
+  });
+  hub?.define('news.feed',async({signal,count})=>{
+    if(signal?.aborted||!ctx.publicConnected())return 'skipped';
+    count('requests');const result=await ctx.news(false);return result===undefined||result===false?false:true;
+  });
+  hub?.define('calendar.near',async({signal,count})=>{
+    const events=root.MYInvestEventContext;if(signal?.aborted||!events)return 'skipped';
+    count('requests');await events.refreshAll(false);return true;
+  });
+  hub?.define('flow.kr',async({signal,count})=>{
+    // Investor flow is only read while the KR market is open, through the market page's shared state.
+    if(signal?.aborted||!ctx.publicConnected()||typeof openKR!=='function'||!openKR()||typeof readMarketFlow!=='function')return 'skipped';
+    const state=typeof marketFlowState==='function'?marketFlowState():null;
+    if(state?.status==='ready'){count('reused');return true}
+    count('requests');await readMarketFlow(url=>getJSON(url),()=>started&&ctx.authenticated());
+    return typeof marketFlowState==='function'&&marketFlowState().status==='ready'?true:false;
+  });
+  const warmDataset=(id,signal)=>hub?hub.need(id,{signal}):Promise.resolve('skipped');
   // Only development builds load the idle policy. Production has no prefetch.
   const idlePrefetch=root.MYInvestIdlePrefetch?.create({
     state:()=>{
@@ -41,6 +77,7 @@
     load:async(item,signal,onReuse)=>{
       if(item.kind==='benchmark')return root.MYInvestSectorWarm?.benchmark(ctx,item.market,signal,onReuse);
       if(item.kind==='market-inputs')return root.MYInvestSectorWarm?.inputs(ctx,item.market,signal,onReuse);
+      if(item.kind==='dataset')return warmDataset(item.id,signal);
       const value=await root.InvestWorkflow?.ensure({symbol:item.symbol},false,{signal,background:true,onReuse});
       return value?.symbol===item.symbol&&Array.isArray(value.bars)&&value.bars.length>=21;
     }
@@ -86,7 +123,7 @@
     app.append(parking);main.replaceChildren();nav=document.createElement('nav');nav.className='dashboard-nav';nav.id='dashboardNav';nav.setAttribute('aria-label','주요 메뉴');
     for(const [key,text] of Object.entries(titles)){if(privateReport(key))continue;const a=document.createElement('a');a.href='#/'+key;a.textContent=text;a.dataset.page=key;nav.append(a)}
     const heading=document.createElement('div');heading.className='shell-heading';title=document.createElement('h1');title.id='pageTitle';title.tabIndex=-1;
-    const refresh=DashboardPages.button('현재 페이지 갱신',()=>void refreshPage(true));const controls=document.createElement('div');controls.dataset.shellControl='true';const calendar=DashboardPages.button('▦ 일정',()=>{if(current?.page==='news'){root.MYInvestCalendar?.open();return}root.MYInvestCalendarPending=true;router.go('/news');});calendar.title='투자 캘린더 열기';calendar.setAttribute('aria-label','투자 캘린더');controls.append(calendar,refresh);heading.append(title,controls);
+    const refresh=DashboardPages.button('현재 페이지 갱신',()=>void refreshPage(true));const controls=document.createElement('div');controls.dataset.shellControl='true';const calendar=DashboardPages.button('▦ 일정',()=>{if(current?.page==='news'){root.MYInvestCalendar?.open();return}root.MYInvestCalendarPending=true;router.go('/news');});calendar.title='투자 캘린더 열기';calendar.setAttribute('aria-label','투자 캘린더');heading.append(title);const pick=q=>typeof app.querySelector==='function'?app.querySelector(q):null,headerRefresh=pick('header button[onclick="manualRefresh()"]'),diag=pick('header button[onclick="openDg()"]');if(headerRefresh?.tagName==='BUTTON'&&typeof diag?.before==='function'){headerRefresh.setAttribute('aria-label','현재 페이지 갱신');headerRefresh.title='현재 화면 자료 갱신';calendar.dataset.shellHeader='true';heading.classList.add('shell-heading-hidden');const header=app.querySelector('header'),quick=document.createElement('div');quick.className='shell-quick';quick.append(headerRefresh,calendar);const anchor=header?.querySelector(':scope>.dense-header-tools')||diag.parentElement;if(header&&anchor?.parentElement===header)header.insertBefore(quick,anchor);else diag.before(headerRefresh,calendar)}else{controls.append(calendar,refresh);heading.append(controls)}
     const meta=document.createElement('div');meta.className='shell-meta';status=DashboardPages.node('span','페이지 준비');status.id='pageStatus';status.setAttribute('role','status');meta.append(status);
     viewport=document.createElement('div');viewport.id='pageViewport';viewport.setAttribute('role','region');viewport.setAttribute('aria-labelledby','pageTitle');main.append(nav,heading,meta,viewport);
     if(root.DevelopmentDiagnostics){const layout=document.createElement('style');layout.textContent='#dashboardNav a.has-diagnostic-errors{color:#ffd37a;border-color:#b88935}@media(min-width:320px) and (max-width:600px){#dashboardNav{grid-template-columns:repeat(5,minmax(0,1fr))}#dashboardNav a[data-page=diagnostics]{grid-column:span 2}}';app.append(layout);const update=()=>{const a=nav.querySelector('[data-page=diagnostics]');if(!a)return;const snapshot=root.DevelopmentDiagnostics.snapshot(),n=snapshot.issues.filter(r=>r.active).length+snapshot.checks.filter(r=>r.status==='FAIL').length;a.textContent='검증·진단'+(n?' · '+n:'');a.classList.toggle('has-diagnostic-errors',n>0);a.setAttribute('aria-label','검증·진단 · 확인할 오류 '+n+'건')};root.addEventListener('myinvest:development-diagnostics',update)}
@@ -115,6 +152,7 @@
     if(current){const keepSharedPublic=ctx.development()&&ctx.publicConnected();root.DashboardTransport?.cancelReads?.({keepSharedPublic,destinationPage:route.page,keepAccountRead:ctx.canWarmAccount?.()===true});ctx.cancelPending?.({keepSharedPublic});scrolls.set(current.path,viewport.scrollTop);unmount(current.page)}
     if(navMeasure!==null)root.MYInvestWebPerformance?.finish(navMeasure,'cancelled');
     navMeasure=root.MYInvestWebPerformance?.begin(route.page,'navigation')??null;
+    root.MYInvestDataHub?.recordVisit(route.page);
     current=route;manualJob=null;const epoch=++revision,presentation=++statusVersion;title.textContent=titles[route.page];title.focus({preventScroll:true});
     for(const a of nav.querySelectorAll('a')){if(a.dataset.page===route.page)a.setAttribute('aria-current','page');else if(privateReport(route.page)&&a.dataset.page==='strategy')a.setAttribute('aria-current','location');else a.removeAttribute('aria-current')}
     setStatus('loading','페이지 연결 중');root.DevelopmentDiagnostics?.pageResult(route.page,'mounted');
@@ -193,7 +231,7 @@
     prepare();if(!LS('invest_session_token')||$('appContainer').style.display!=='block')return;
     if(started)return;if(root.DevelopmentDiagnostics){root.DevelopmentDiagnostics.synchronize();$('errBar')?.remove()}started=true;sessionListeners(true);root.MYInvestGoogleCalendarTransport?.initialize();clock();startTimers();manualRefresh=()=>refreshPage(true);router.start();
   }
-  function stop(){root.MYInvestPrivateBriefingHost?.clearSessionCache?.();root.MYInvestPrivateOriginalBriefing?.clearSessionCache?.();if(!started)return;clearDeferredRetry();root.MYInvestMarketSavedPanelV1?.clearSessionCache?.();sessionListeners(false);idlePrefetch?.clear();root.MYInvestSectorWarm?.clear();root.MYInvestWebPerformance?.clear();navMeasure=null;manualJob=null;started=false;revision++;root.DashboardTransport?.cancelReads?.();root.MYInvestCalendar?.close();root.MYInvestIcsCalendar?.clear();root.MYInvestGoogleCalendarSync?.disconnect();root.MYInvestGoogleCalendarAuth?.disconnect();root.MYInvestGoogleCalendarTransport?.clear();root.MYInvestCalendarPending=false;root.InvestWorkflow?.clear();root.ReadStatus?.clear();root.DevelopmentDiagnostics?.clear();router?.stop();unmount(current?.page);try{root.MYInvestCoachSourceV1?.clear?.()}catch{}try{root.MYInvestStrategyPerformanceSourceV1?.clear?.()}catch{}instances.clear();scrolls.clear();current=null;ctx.clear();viewport?.replaceChildren();
+  function stop(){root.MYInvestPrivateBriefingHost?.clearSessionCache?.();root.MYInvestPrivateOriginalBriefing?.clearSessionCache?.();if(!started)return;clearDeferredRetry();root.MYInvestMarketSavedPanelV1?.clearSessionCache?.();sessionListeners(false);idlePrefetch?.clear();root.MYInvestDataHub?.clear();root.MYInvestSectorWarm?.clear();root.MYInvestWebPerformance?.clear();navMeasure=null;manualJob=null;started=false;revision++;root.DashboardTransport?.cancelReads?.();root.MYInvestCalendar?.close();root.MYInvestIcsCalendar?.clear();root.MYInvestGoogleCalendarSync?.disconnect();root.MYInvestGoogleCalendarAuth?.disconnect();root.MYInvestGoogleCalendarTransport?.clear();root.MYInvestCalendarPending=false;root.InvestWorkflow?.clear();root.ReadStatus?.clear();root.DevelopmentDiagnostics?.clear();router?.stop();unmount(current?.page);try{root.MYInvestCoachSourceV1?.clear?.()}catch{}try{root.MYInvestStrategyPerformanceSourceV1?.clear?.()}catch{}instances.clear();scrolls.clear();current=null;ctx.clear();viewport?.replaceChildren();
 
     // Detached page views are discarded on logout; original account clear logic
     // remains the authority for holdings, OCR, drafts and server session cleanup.
