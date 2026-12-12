@@ -16,15 +16,19 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
  const input=(type,label)=>{const wrap=node('label',label+' '),el=node('input');el.type=type;el.setAttribute('aria-label',label);wrap.append(el);filters.append(wrap);return el;};
  const choose=(label,options)=>{const wrap=node('label',label+' '),el=node('select');el.setAttribute('aria-label',label);for(const [v,t] of options){const o=node('option',t);o.value=v;el.append(o);}wrap.append(el);filters.append(wrap);return el;};
  const from=input('date','조회 시작일'),to=input('date','조회 종료일'),side=choose('매매 구분',[['ANY','전체'],['BUY','매수'],['SELL','매도']]),market=choose('시장 구분',[['ANY','전체'],['KR','국내'],['US','해외']]),listing=input('text','정확한 종목 식별자');listing.maxLength=128;
- actions.append(refresh,more,coach);host.replaceChildren(title,status,filters,actions,body,node('p','체결단가는 원본 계약 확인 전 미확인입니다. 거래금액을 나누어 체결단가를 만들지 않습니다. 체결 원장과 계좌 평가손익·모의/백테스트 성과는 구분합니다.'));
+ // Query button sits to the right of the period/type filters (wraps below on narrow screens).
+ const bar=node('div');bar.style.cssText='display:flex;flex-wrap:wrap;align-items:flex-end;gap:6px 10px;min-width:0';filters.style.cssText+='flex:1 1 420px;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin:0';refresh.style.cssText='flex:0 0 auto;min-height:40px;font-weight:700';bar.append(filters,refresh);
+ actions.append(more,coach);host.replaceChildren(title,status,bar,actions,body,node('p','체결단가는 원본 계약 확인 전 미확인입니다. 거래금액을 나누어 체결단가를 만들지 않습니다. 체결 원장과 계좌 평가손익·모의/백테스트 성과는 구분합니다.'));
  const preview=node('section'),fileInput=node('input'),previewStatus=node('p','공식 거래내역 파일을 계좌와 출처를 확인한 뒤 검토하세요. 원천 미검증 자료는 저장·분석하지 않습니다.'),mappingBox=node('div'),previewBody=node('div'),reviewButton=node('button','파일 검증·미리보기'),sheet=node('select'),unit=node('select'),buy=node('input'),sell=node('input');
  previewBody.style.overflowX='auto';fileInput.type='file';fileInput.accept='.csv,.tsv,.xlsx';fileInput.setAttribute('aria-label','공식 거래내역 파일');sheet.setAttribute('aria-label','엑셀 시트');sheet.hidden=true;
  fileInput.style.maxWidth='100%';for(const el of [buy,sell,unit,sheet])el.style.maxWidth='100%';
  for(const [v,t] of [['','금액 단위 선택'],['major','원·달러 단위'],['minor','원·센트 최소단위']]){const o=node('option',t);o.value=v;unit.append(o);}unit.setAttribute('aria-label','입력 금액 단위');
  buy.value='BUY';buy.setAttribute('aria-label','파일 매수 표시값');sell.value='SELL';sell.setAttribute('aria-label','파일 매도 표시값');reviewButton.disabled=true;
- preview.append(node('h3','공식 CSV·엑셀 검토'),previewStatus,fileInput,sheet,unit,node('label','매수 표시값 '),buy,node('label','매도 표시값 '),sell,mappingBox,reviewButton,previewBody);host.append(preview);
+ preview.append(node('h3','공식 CSV·엑셀 검토'),previewStatus,fileInput,sheet,unit,node('label','매수 표시값 '),buy,node('label','매도 표시값 '),sell,mappingBox,reviewButton,previewBody);const nhBox=node('div');host.append(nhBox,preview);
  const ledger=root.MYInvestTradeLedgerV1,saveBox=node('div'),ledgerBox=node('div');preview.append(saveBox);host.append(ledgerBox);
- const ledgerPanel=ledger&&source===ledger.source?ledger.mountPanel(ledgerBox,{enabled:()=>!!current()}):null;let saveCard=null;
+ const ledgerPanel=ledger&&source===ledger.source?ledger.mountPanel(ledgerBox,{enabled:()=>!!current()}):null;
+ // Broker-side inquiry (NH domestic executions) sits above the file import; same save flow.
+ const nhPanel=ledger&&source===ledger.source&&root.MYInvestNhTradeExecutionsV1?root.MYInvestNhTradeExecutionsV1.mount(nhBox,{userKey:()=>userKey(),ledger}):null;let saveCard=null;
  const userKey=()=>{try{return context.authenticated()?(typeof LS==='function'?LS('invest_session_token'):source?.currentKey?.()??null):null;}catch{return null;}};
  const clearPreview=()=>{saveCard?.destroy();saveCard=null;previewSerial++;clearTimeout(previewTimer);previewTable=null;previewBytes=null;previewExpires=0;fileInput.value='';mappingBox.replaceChildren();previewBody.replaceChildren();sheet.replaceChildren();sheet.hidden=true;unit.value='';buy.value='BUY';sell.value='SELL';reviewButton.disabled=true;previewStatus.textContent='공식 파일 검토본 없음 · 원천·계좌·기초잔고 확인 전 저장 및 성과 분석 금지';};
  const current=()=>{const k=context.authenticated()&&typeof source?.read==='function'&&typeof source?.subscribe==='function'&&typeof source?.currentKey==='function'?source.currentKey():null;return typeof k==='string'&&k.length>0&&k.length<=256?k:null;};
@@ -88,7 +92,7 @@ function create({host,context,source=root.MYInvestTradeHistorySourceV1,now=Date.
   }catch{previewBody.replaceChildren();previewStatus.textContent='필수 열 매핑과 금액 단위·매수/매도 표시값을 확인하세요.';}
  };reviewButton.addEventListener('click',reviewFile);
  const unsubscribe=typeof source?.subscribe==='function'?source.subscribe(check):null;check();
- return Object.freeze({check,destroy(){ledgerPanel?.destroy();closed=true;serial++;clearTimeout(timer);clearPreview();if(typeof unsubscribe==='function')unsubscribe();refresh.removeEventListener('click',first);more.removeEventListener('click',advance);for(const el of [from,to,side,market,listing])el.removeEventListener('change',resetFilters);fileInput.removeEventListener('change',selected);sheet.removeEventListener('change',changeSheet);reviewButton.removeEventListener('click',reviewFile);host.replaceChildren();}});
+ return Object.freeze({check,destroy(){ledgerPanel?.destroy();nhPanel?.destroy();closed=true;serial++;clearTimeout(timer);clearPreview();if(typeof unsubscribe==='function')unsubscribe();refresh.removeEventListener('click',first);more.removeEventListener('click',advance);for(const el of [from,to,side,market,listing])el.removeEventListener('change',resetFilters);fileInput.removeEventListener('change',selected);sheet.removeEventListener('change',changeSheet);reviewButton.removeEventListener('click',reviewFile);host.replaceChildren();}});
 }
 root.MYInvestAccountTradeHistoryV1=Object.freeze({create});
 })(globalThis);
