@@ -23,7 +23,7 @@ function chunks(from,to){
 const money=(s,c)=>{if(!/^\d{1,20}$/.test(s||''))return '미확인';const n=BigInt(s);return c==='USD'?'$'+(n/100n).toLocaleString('en-US')+'.'+String(n%100n).padStart(2,'0'):n.toLocaleString('ko-KR')};
 const ERR={AUTH_REQUIRED:'다시 로그인하세요.',NH_EXEC_FORBIDDEN:'증권사 체결 조회는 소유자 계정만 사용할 수 있습니다.',NH_EXEC_RANGE:'조회 기간은 오늘까지 최대 31일입니다.',NH_EXEC_DISABLED:'서버에 체결 조회 기능이 아직 배포되지 않았습니다.'};
 // 체결 id 접두어로 증권사를 구분한다(원장 형식은 그대로).
-const brokerOf=id=>/^nh(us)?:/.test(id||'')?'NH':/^toss:/.test(id||'')?'토스':'파일';
+const brokerOf=id=>/^nh(us|f)?:/.test(id||'')?'NH':/^toss:/.test(id||'')?'토스':'파일';
 function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now=Date.now,onRange=null}={}){
  const doc=host.ownerDocument,node=(t,x,c)=>{const e=doc.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
  const box=node('section',null,'nhx-box'),style=node('style');
@@ -73,7 +73,7 @@ function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now
   if(save&&!armed){armed=true;go.classList.add('warn');go.textContent='조회·저장 시작 확인 ('+parts.length+'구간)';status.textContent=from.value+' ~ '+to.value+'을 '+parts.length+'구간으로 나눠 조회하고 구간마다 원장에 저장합니다. 맞으면 한 번 더 누르세요.';return}
   armed=false;go.classList.remove('warn');
   const ticket=++serial;clear();running=true;go.disabled=true;stop.hidden=false;stop.disabled=false;
-  const all=[],seen=new Set();let added=0,skipped=0,excluded=0,overseas=0,partial=false,done=0;const notices=new Set();
+  const all=[],seen=new Set();let added=0,skipped=0,conflicts=[],excluded=0,overseas=0,partial=false,done=0;const notices=new Set();
   const live=()=>!closed&&ticket===serial&&u===userKey();
   try{
    for(const part of parts){
@@ -87,14 +87,14 @@ function mount(host,{userKey=()=>null,post,ledger=root.MYInvestTradeLedgerV1,now
     excluded+=Number(v.skipped)||0;overseas+=Number(v.overseas)||0;partial=partial||!!v.partial;if(Array.isArray(v.notices))v.notices.slice(0,3).forEach(x=>notices.add(String(x)));
     if(save&&rows.length){
      const r=await ledger.save(rows.map(({name,date,...x})=>x));
-     if(!live())return;added+=r.added;skipped+=r.skipped;
+     if(!live())return;added+=r.added;skipped+=r.skipped+(r.crossSkipped||0);if(r.conflicts?.length)conflicts.push(...r.conflicts);
     }
     all.push(...rows);done++;
     progress.textContent='완료 '+done+'/'+parts.length+'구간 · 체결 '+all.length+'건'+(overseas?' (해외 '+overseas+'건)':'')+(save?' · 원장 추가 '+added+'건 · 이미 있음 '+skipped+'건':'');
     if(all.length)render(all);
     if(stop.disabled&&done<parts.length){status.textContent=done+'/'+parts.length+'구간에서 중지했습니다. 마지막 완료 구간 '+part.from+' ~ '+part.to+'.';break}
    }
-   if(done===parts.length)status.textContent=from.value+' ~ '+to.value+' 조회 완료 · '+parts.length+'구간 · 체결 '+all.length+'건'+(save?' · 원장 추가 '+added+'건, 이미 있던 '+skipped+'건 건너뜀':'')+(excluded?' · 미체결·취소 등 '+excluded+'건 제외':'')+(partial?' · 일부 날짜는 연속조회 제한으로 덜 받았을 수 있음':'')+(notices.size?' · '+[...notices].slice(0,3).join(', '):'');
+   if(done===parts.length)status.textContent=from.value+' ~ '+to.value+' 조회 완료 · '+parts.length+'구간 · 체결 '+all.length+'건'+(save?' · 원장 추가 '+added+'건, 이미 있던 '+skipped+'건 건너뜀(파일로 올린 같은 거래 포함)':'')+(conflicts.length?' · 파일로 올린 거래와 수량이 달라 저장하지 않은 묶음 '+conflicts.length+'개('+conflicts.slice(0,3).map(c=>c.day+' '+c.listingId.replace(/^(KR|US):/,'')+' '+c.qty+'주/기존 '+c.existingQty+'주').join(', ')+') 확인 필요':'')+(excluded?' · 미체결·취소 등 '+excluded+'건 제외':'')+(partial?' · 일부 날짜는 연속조회 제한으로 덜 받았을 수 있음':'')+(notices.size?' · '+[...notices].slice(0,3).join(', '):'');
    if(!save&&all.length&&ledger?.mountSave){
     const result={items:all.map(r=>({status:'review-required',errors:[],normalized:r}))},until=now()+TTL;
     card=ledger.mountSave(saveBox,result,{valid:()=>live()&&now()<until});
