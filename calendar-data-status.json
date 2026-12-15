@@ -4,34 +4,34 @@
     "status": "FAILED",
     "source": "BLS",
     "retrievedAt": "2026-11-30T03:51:21.221Z",
-    "attemptedAt": "2026-12-14T03:48:26.622612+00:00"
+    "attemptedAt": "2026-12-15T10:06:33.559195+00:00"
   },
   {
     "file": "bea-events.json",
     "status": "VERIFIED",
     "source": "BEA",
-    "retrievedAt": "2026-12-14T03:48:23.197Z",
-    "attemptedAt": "2026-12-14T03:48:26.665965+00:00"
+    "retrievedAt": "2026-12-15T10:06:29.907Z",
+    "attemptedAt": "2026-12-15T10:06:33.600103+00:00"
   },
   {
     "file": "bok-stats-events.json",
     "status": "VERIFIED",
     "source": "BOK",
-    "retrievedAt": "2026-12-14T03:48:23.197Z",
-    "attemptedAt": "2026-12-14T03:48:26.703476+00:00"
+    "retrievedAt": "2026-12-15T10:06:29.907Z",
+    "attemptedAt": "2026-12-15T10:06:33.637620+00:00"
   },
   {
     "file": "earnings-events.json",
     "status": "VERIFIED",
     "source": "VERIFIED_EARNINGS",
-    "retrievedAt": "2026-12-14T03:48:23.197Z",
-    "attemptedAt": "2026-12-14T03:48:26.729795+00:00"
+    "retrievedAt": "2026-12-15T10:06:29.907Z",
+    "attemptedAt": "2026-12-15T10:06:33.666432+00:00"
   },
   {
     "file": "policy-events.json",
     "status": "VERIFIED",
     "source": "OFFICIAL_POLICY",
-    "retrievedAt": "2026-12-14T03:48:23.197Z",
-    "attemptedAt": "2026-12-14T03:48:26.754373+00:00"
+    "retrievedAt": "2026-12-15T10:06:29.907Z",
+    "attemptedAt": "2026-12-15T10:06:33.689705+00:00"
   }
 ]
