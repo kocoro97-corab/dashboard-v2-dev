@@ -3,35 +3,35 @@
     "file": "economic-events.json",
     "status": "VERIFIED",
     "source": "BLS",
-    "retrievedAt": "2026-12-21T02:37:31.487Z",
-    "attemptedAt": "2026-12-21T02:37:35.343620+00:00"
+    "retrievedAt": "2026-12-21T05:44:46.774Z",
+    "attemptedAt": "2026-12-21T05:44:50.345098+00:00"
   },
   {
     "file": "bea-events.json",
     "status": "VERIFIED",
     "source": "BEA",
-    "retrievedAt": "2026-12-21T02:37:31.487Z",
-    "attemptedAt": "2026-12-21T02:37:35.383905+00:00"
+    "retrievedAt": "2026-12-21T05:44:46.774Z",
+    "attemptedAt": "2026-12-21T05:44:50.386180+00:00"
   },
   {
     "file": "bok-stats-events.json",
     "status": "VERIFIED",
     "source": "BOK",
-    "retrievedAt": "2026-12-21T02:37:31.487Z",
-    "attemptedAt": "2026-12-21T02:37:35.419296+00:00"
+    "retrievedAt": "2026-12-21T05:44:46.774Z",
+    "attemptedAt": "2026-12-21T05:44:50.424489+00:00"
   },
   {
     "file": "earnings-events.json",
-    "status": "FAILED",
+    "status": "VERIFIED",
     "source": "VERIFIED_EARNINGS",
-    "retrievedAt": "2026-12-20T17:21:26.801Z",
-    "attemptedAt": "2026-12-21T02:37:35.419373+00:00"
+    "retrievedAt": "2026-12-21T05:44:46.774Z",
+    "attemptedAt": "2026-12-21T05:44:50.454776+00:00"
   },
   {
     "file": "policy-events.json",
     "status": "VERIFIED",
     "source": "OFFICIAL_POLICY",
-    "retrievedAt": "2026-12-21T02:37:31.487Z",
-    "attemptedAt": "2026-12-21T02:37:35.441351+00:00"
+    "retrievedAt": "2026-12-21T05:44:46.774Z",
+    "attemptedAt": "2026-12-21T05:44:50.482539+00:00"
   }
 ]
