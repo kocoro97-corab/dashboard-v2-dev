@@ -30,17 +30,38 @@ test('development CSP, OAuth and dev relay are preserved',()=>{
  assert.match(html,/base-uri 'none'/);
  assert.match(html,/s\.tradingview\.com/);
 });
+// Development builds may move menu-only scripts into a verified, non-executed list
+// (#myinvestRouteAssets) that js/route-assets-v1.js loads when the menu opens.
+// Those entries keep their original index order (i) and get the loader's dev revision.
+function routeAssets(markup){
+ const m=markup.match(/<script type="application\/json" id="myinvestRouteAssets">([\s\S]*?)<\/script>/);
+ if(!m)return [];
+ const data=JSON.parse(m[1]);
+ assert.equal(data.v,1);
+ return Object.values(data.groups).flat();
+}
+function loaderSrc(markup){
+ const m=markup.match(/<script\b[^>]*\bsrc=(["'])(js\/route-assets-v1\.js\?[^"']*)\1[^>]*>\s*<\/script>/i);
+ return m?m[2]:null;
+}
 test('all staged analytics modules exist, are syntactically valid, and load in dependency order',()=>{
- let prior=-1;
+ const lazy=routeAssets(html);
+ let prior=-1,priorLazy=-1;
  for(const file of scripts){
   const content=read(file);
   new Function(content);
    const needle='src="'+file+'?';
    const occurrences=html.split(needle).length-1;
-   assert.equal(occurrences,1,file+' script tag must exist exactly once');
-   const index=html.indexOf(needle);
-  assert.ok(index>prior,file+' must load after its required dependencies');
-  prior=index;
+   const listed=lazy.filter(e=>e.src.startsWith(file+'?'));
+   assert.equal(occurrences+listed.length,1,file+' script tag must exist exactly once');
+   if(occurrences){
+    const index=html.indexOf(needle);
+    assert.ok(index>prior,file+' must load after its required dependencies');
+    prior=index;
+   }else{
+    assert.ok(listed[0].i>priorLazy,file+' must load after its required dependencies');
+    priorLazy=listed[0].i;
+   }
  }
 });
 test('existing industry momentum and verified ETF rotation have disjoint selectors',()=>{
@@ -81,8 +102,19 @@ function verifiedScriptUrl(value,sha){
 test('all script URLs use same-origin relative paths and versioned development cache',()=>{
  const source=JSON.parse(read('development-only.json')).sourceCommit;
  const stagedTags=stagedScriptUrls(html);
- assert.equal(stagedTags.length,scripts.length);
+ const lazy=routeAssets(html).filter(e=>scripts.some(file=>e.src.startsWith(file+'?')));
+ assert.equal(stagedTags.length+lazy.length,scripts.length);
  for(const s of stagedTags)verifiedScriptUrl(s,source);
+ if(lazy.length){
+  const loader=loaderSrc(html);
+  assert.ok(loader,'route asset loader required');
+  verifiedScriptUrl(loader,source);
+  const dev=new URL(loader,'https://kocoro97-corab.github.io/dashboard-v2-dev/').searchParams.get('dev');
+  for(const e of lazy){
+   assert.match(e.integrity,/^sha256-[A-Za-z0-9+/]{43}=$/,'integrity required');
+   verifiedScriptUrl(e.src+'&dev='+dev,source);
+  }
+ }
 });
 test('script URL review accepts deferred tags and rejects unbound revisions or external paths',()=>{
  const sha='a'.repeat(40),url=scripts[0]+'?v=1&dev='+sha.slice(0,12);
