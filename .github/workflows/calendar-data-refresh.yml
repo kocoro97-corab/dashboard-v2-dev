@@ -14,7 +14,7 @@ jobs:
     if: github.repository == 'kocoro97-corab/dashboard-v2-dev' && github.ref == 'refs/heads/dev-pages'
     runs-on: ubuntu-24.04
     env:
-      CALENDAR_SOURCE_SHA: 9bf7157c2ba1d4ac17ebb004a366e28b6067bed2
+      CALENDAR_SOURCE_SHA: eb44dd130304c5f14c631398c6be088c2e61294f
     steps:
       - name: Read pinned, verified public collectors
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
