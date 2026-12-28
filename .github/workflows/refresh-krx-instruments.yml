@@ -1,0 +1,76 @@
+name: Refresh KRX stock and ETF list
+# 국내 종목 목록(data/krx-instruments.json)은 받은 지 30일이 지나면 화면이 쓰지 않는다. 매주 한 번 새로 받는다.
+# 쓰는 파일은 data/krx-instruments.json과 asset-manifest.json(그 파일의 sha256 한 줄)뿐이다.
+# 받지 못했거나, 비었거나, 종목 수가 크게 줄면 여기서 실패로 끝나고 기존 목록이 그대로 남는다.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '40 21 * * 0' # 월요일 06:40 KST
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: development-krx-instruments
+  cancel-in-progress: false
+jobs:
+  refresh:
+    if: github.repository == 'kocoro97-corab/dashboard-v2-dev' && github.ref == 'refs/heads/dev-pages'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: dev-pages
+          path: site
+      - name: Read verified frontend source revision
+        id: source
+        run: |
+          python3 - <<'PY'
+          import json,os,re
+          value=json.load(open('site/development-only.json'))['sourceCommit']
+          assert re.fullmatch('[0-9a-f]{40}',value)
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('sha='+value+'\n')
+          PY
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: kocoro97-corab/dashboard
+          ref: ${{ steps.source.outputs.sha }}
+          persist-credentials: false
+          path: source
+      - name: Download and compare with the published list
+        run: python3 source/tools/update_instrument_master.py --previous site/data/krx-instruments.json --output "$RUNNER_TEMP/krx-instruments.json"
+      - name: Check that the screen accepts the new list
+        run: |
+          node - "$RUNNER_TEMP/krx-instruments.json" <<'JS'
+          const fs=require('fs'),core=require(process.cwd()+'/source/js/external_core.js');
+          const doc=JSON.parse(fs.readFileSync(process.argv[2],'utf8')),list=core.master(doc);
+          if(list.byCode.get('005930')?.market!=='KOSPI')throw Error('삼성전자를 찾지 못했습니다');
+          console.log('화면 검사 통과 · '+doc.instruments.length+'종목');
+          JS
+      - name: Save the list to the existing development branch
+        working-directory: site
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3; do
+            # 다른 자동 갱신이나 게시가 먼저 올라왔으면 최신 위에 두 파일만 다시 얹는다(강제 푸시 없음).
+            git fetch origin dev-pages
+            git reset --hard FETCH_HEAD
+            cp "$RUNNER_TEMP/krx-instruments.json" data/krx-instruments.json
+            python3 - <<'PY'
+          import hashlib,json,pathlib
+          file=pathlib.Path('asset-manifest.json');doc=json.loads(file.read_text());name='data/krx-instruments.json'
+          assert name in doc
+          doc[name]=hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()
+          file.write_text(json.dumps(doc,sort_keys=True))
+          PY
+            git add -- data/krx-instruments.json asset-manifest.json
+            git commit -m 'data(krx): refresh verified stock and ETF list'
+            if git push origin HEAD:dev-pages; then exit 0; fi
+            sleep $((attempt * 5))
+          done
+          exit 1
+      - name: Request existing development Pages build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api --method POST repos/${{ github.repository }}/pages/builds > /dev/null
