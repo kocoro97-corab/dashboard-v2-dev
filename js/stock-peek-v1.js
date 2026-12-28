@@ -50,8 +50,9 @@ function chartPath(closes,w=320,h=120,pad=4){
  return {close:line(closes),ma:line(ma),lo,hi};
 }
 // 캔들 + 아래 거래 막대(국내 서버 자료는 거래대금, 미국·종목 분석은 거래량) SVG 도형(순수). bars: [{o,h,l,c,v}], 시가·고가·저가가 없으면 종가만 짧은 가로선.
-function candleShapes(bars,w=320,h=130,vh=34,pad=4){
- const list=bars.filter(b=>Number.isFinite(b.c));if(list.length<2)return null;
+// min: 그리는 데 필요한 봉 수(기본 2). 새 상장 종목은 1을 넘겨 봉 하나도 그린다.
+function candleShapes(bars,w=320,h=130,vh=34,pad=4,min=2){
+ const list=bars.filter(b=>Number.isFinite(b.c));if(!list.length||list.length<min)return null;
  const hiOf=b=>b.h??Math.max(b.o??b.c,b.c),loOf=b=>b.l??Math.min(b.o??b.c,b.c);
  const lo=Math.min(...list.map(loOf)),hi=Math.max(...list.map(hiOf)),span=hi-lo||1,step=(w-2*pad)/list.length,bw=Math.max(1,Math.min(8,step*0.7));
  const y=n=>pad+(h-2*pad)*(1-(n-lo)/span),vmax=Math.max(...list.map(b=>b.v||0))||1;
@@ -91,8 +92,24 @@ function candleMarks(mk,top,days,candles,marks,onPick){
   g.addEventListener?.('click',go);g.addEventListener?.('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault?.();go()}});
  });
 }
-function candleChart(doc,bars,{label,marks,onPick}={}){
- const ns='http://www.w3.org/2000/svg',k=candleShapes(bars),wrap=doc.createElement('div');if(!k)return wrap;
+// events: [{day,kinds:['disc'|'news'|'div'],risk,on,text}] — 공시·뉴스·배당락이 있던 날. 캔들 위의 큰 움직임 세모와 섞이지 않게
+// 거래 막대와 날짜 축 사이에 따로 한 줄을 그리고, 종류마다 높이를 달리해 같은 날에도 겹치지 않는다.
+function eventRow(doc,mk,days,candles,events,onEvent){
+ const list=events.map(e=>({...e,i:days.indexOf(e.day)})).filter(e=>e.i>=0).sort((a,b)=>a.i-b.i);if(!list.length)return null;
+ const svg=doc.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 320 30');svg.setAttribute('class','spk-svg spk-ev');svg.setAttribute('role','group');svg.setAttribute('aria-label','공시·뉴스·배당락이 있던 날 '+list.length+'일');
+ list.forEach((e,k)=>{
+  const x=candles[e.i].x,l=Math.max(0,x-12,k?(candles[list[k-1].i].x+x)/2:0),r=Math.min(320,x+12,list[k+1]?(x+candles[list[k+1].i].x)/2:320);
+  const g=mk('g',{class:'spk-event','data-day':e.day,role:'button',tabindex:0,'aria-label':e.text||e.day,'aria-pressed':e.on?'true':'false',style:'cursor:pointer'},svg);
+  mk('rect',{x:l,y:0,width:Math.max(1,r-l),height:30,fill:'#94a3b8','fill-opacity':e.on?0.28:0,'pointer-events':'all'},g);
+  if(e.kinds.includes('disc'))mk('rect',{x:x-2.4,y:3.6,width:4.8,height:4.8,fill:e.risk?'#ef4444':'#f59e0b','data-kind':'disc'},g);
+  if(e.kinds.includes('news'))mk('circle',{cx:x,cy:15,r:2.5,fill:'#94a3b8','data-kind':'news'},g);
+  if(e.kinds.includes('div'))mk('path',{d:'M'+x+' 20.8l3.2 3.2l-3.2 3.2l-3.2 -3.2z',fill:'#34d399','data-kind':'div'},g);
+  const go=()=>{try{onEvent?.(e.day)}catch{}};g.addEventListener?.('click',go);g.addEventListener?.('keydown',v=>{if(v.key==='Enter'||v.key===' '){v.preventDefault?.();go()}});
+ });
+ return svg;
+}
+function candleChart(doc,bars,{label,marks,onPick,events,onEvent,min}={}){
+ const ns='http://www.w3.org/2000/svg',k=candleShapes(bars,320,130,34,4,min),wrap=doc.createElement('div');if(!k)return wrap;
  const mk=(tag,attrs,parent)=>{const n=doc.createElementNS(ns,tag);for(const [a,v] of Object.entries(attrs))n.setAttribute(a,String(v));parent.append(n);return n};
  const days=bars.filter(b=>Number.isFinite(b.c)).map(b=>b.day),ticks=dateTicks(days,k.candles.map(c=>c.x));
  const top=doc.createElementNS(ns,'svg');top.setAttribute('viewBox','0 0 320 130');top.setAttribute('class','spk-svg');top.setAttribute('role','img');top.setAttribute('aria-label',(label||'일봉 캔들')+' '+days.length+'개 · '+rangeText(days));
@@ -108,7 +125,8 @@ function candleChart(doc,bars,{label,marks,onPick}={}){
  if(Array.isArray(marks)&&marks.length){top.setAttribute('role','group');candleMarks(mk,top,days,k.candles,marks,onPick)}
  const axis=doc.createElementNS(ns,'svg');axis.setAttribute('viewBox','0 0 320 14');axis.setAttribute('class','spk-svg spk-axis');axis.setAttribute('aria-hidden','true');
  ticks.forEach((t,i)=>{const e=mk('text',{x:t.x,y:10,'font-size':9,fill:'#94a3b8','text-anchor':i===0&&t.x<24?'start':i===ticks.length-1&&t.x>296?'end':'middle'},axis);e.textContent=t.label});
- wrap.append(top,bot,axis);return wrap;
+ const ev=Array.isArray(events)&&events.length?eventRow(doc,mk,days,k.candles,events,onEvent):null;
+ wrap.append(top,bot,...(ev?[ev]:[]),axis);return wrap;
 }
 // opts.today(KST 오늘 YYYY-MM-DD)를 주면 봉에 today:true/false를 단다. 5분 기록이 없는 날(주말·장 전)은 가장 최근 수집일이 오므로
 // 그 봉을 '오늘'이라 부르지 않게 한다(날짜 값은 맞음).
@@ -151,7 +169,7 @@ const CSS=`.spk-root{position:fixed;inset:0;z-index:2147483000;display:flex;alig
 .spk-price{display:flex;gap:10px;align-items:baseline;margin:4px 0}.spk-price strong{font-size:20px}.spk-up{color:#ef4444}.spk-down{color:#3b82f6}
 .spk-svg{width:100%;height:auto;display:block;background:rgba(255,255,255,.02);border-radius:6px}
 .spk-svg .c{fill:none;stroke:#60a5fa;stroke-width:1.6}.spk-svg .m{fill:none;stroke:#f59e0b;stroke-width:1;stroke-dasharray:3 2}.spk-svg .i{fill:none;stroke:#34d399;stroke-width:1.4}
-.spk-vol{margin-top:2px;background:transparent}.spk-alert{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;margin:6px 0}.spk-alert input{width:96px}.spk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 8px;margin:8px 0;font-size:12px}.spk-grid span{color:var(--muted,#8a94a6)}
+.spk-vol{margin-top:2px;background:transparent}.spk-ev{background:transparent}.spk-alert{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px;margin:6px 0}.spk-alert input{width:96px}.spk-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 8px;margin:8px 0;font-size:12px}.spk-grid span{color:var(--muted,#8a94a6)}
 .spk-note{font-size:11px;color:var(--muted,#8a94a6);margin:4px 0}.spk-actions{display:flex;gap:8px;margin-top:8px}.spk-actions button{flex:1;min-height:40px}
 .spk-go{background:var(--accent,#2563eb);color:#fff;border:0;border-radius:8px;font-weight:600}
 @media (max-width:700px){.spk-root{align-items:flex-end}.spk-card{width:100vw;max-width:100vw;border-radius:14px 14px 0 0;padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}}`;
