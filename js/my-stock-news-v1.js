@@ -38,7 +38,7 @@ function plan(saved,{list:rows=[],unsure=[]}={},complete=false){
 function newsUrl(u){try{const x=new URL(String(u));return x.protocol==='https:'&&!x.username&&!x.port&&x.hostname==='news.google.com'?x.href:null}catch{return null}}
 function clean(v){
  if(v?.status!=='ok'||typeof v.on!=='boolean')return null;
- const base={on:v.on,telegram:v.telegram===true};if(!v.on)return {...base,dart:str(v.dart,20)||null};
+ const base={on:v.on,telegram:v.telegram===true,...(v.more===true?{more:true}:{})};if(!v.on)return {...base,dart:str(v.dart,20)||null};
  if(!Array.isArray(v.stocks))return null;const ms=x=>fin(x)&&x>0?x:null;
  return {...base,alert:v.alert===true,start:ms(v.start),
   disclosure:{state:str(v.disclosure?.state,20)||'NETWORK',detail:str(v.disclosure?.detail,100),okAt:ms(v.disclosure?.okAt),wait:Number.isSafeInteger(v.disclosure?.wait)?Math.max(0,v.disclosure.wait):null,from:DAY.test(v.disclosure?.from||'')?v.disclosure.from:null},
@@ -75,6 +75,19 @@ function emptyText(s,v,sort,now){
  if(sort!=='disc')out.push(s.news.state==='WAIT'||s.news.at===null&&s.news.state==='ok'?'뉴스 찾는 중':s.news.state!=='ok'||now-s.news.at>LATE_MS*4?'뉴스 확인 못 함':s.news.stockOnly?since+'주식 이야기 제목의 뉴스 없음':since+'뉴스 없음');
  return out.join(' · ').replace(since+'공시 없음 · '+since,since+'공시 없음 · ');
 }
+// 아침 브리핑 앞에 둘 요약(순수): 앞선 브리핑(전날 아침 7시) 뒤로 나온 것만. 주말에는 브리핑 사이가 비지 않게 금요일 아침부터 본다.
+// 공시는 접수일만 알 수 있어 그날 것을 모두 넣는다. 확인을 끝낸 종목만 '새 소식 없음'으로 세고 나머지는 따로 센다.
+const HOUR=3600000,CUT=7;
+function briefFrom(now){
+ let t=Date.parse(kstDay(now-CUT*HOUR)+'T0'+CUT+':00:00+09:00');
+ do t-=24*HOUR;while([0,6].includes(new Date(t+9*HOUR).getUTCDay()));
+ return t;
+}
+function brief(v,now){
+ const from=briefFrom(now),day=kstDay(from),stocks=v.stocks.map(s=>({...s,d:s.d.filter(r=>r.d>=day),n:s.n.filter(r=>Math.max(r.at,r.l?.at||0)>=from)}));
+ const {full,empty}=arrange({...v,stocks},'risk',now),unsure=empty.filter(s=>/확인 못 함|읽는 중|찾는 중/.test(emptyText(s,v,'risk',now)));
+ return {from,rows:full,unsure,quiet:empty.filter(s=>!unsure.includes(s))};
+}
 // 카드 머리의 안내(순수). bad는 사용자가 알아야 하는 일, plain은 확인 시각.
 function notices(v,now){
  const bad=[],plain=[],target=v.stocks.some(s=>s.market==='KR'&&!s.etf),d=v.disclosure;
@@ -101,8 +114,8 @@ function failText(e){
 }
 function create({post,now=Date.now,ready=()=>true,scope=()=>''}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
- let data=null,at=0,failedAt=0,error=null,busy=null,working=false,syncAt=0,full=new Map(),owner=scope(),epoch=0;
- function clear(){data=null;at=failedAt=syncAt=0;error=null;busy=null;working=false;full=new Map();owner=scope();epoch++}
+ let data=null,at=0,failedAt=0,error=null,busy=null,working=false,syncAt=0,fillAt=0,filling=false,turn=0,full=new Map(),owner=scope(),epoch=0;
+ function clear(){data=null;at=failedAt=syncAt=fillAt=0;error=null;busy=null;working=filling=false;turn++;full=new Map();owner=scope();epoch++}
  const check=()=>{if(owner!==scope())clear()};
  async function call(body){
   const n=epoch,fn=send();if(typeof fn!=='function'||!ready())throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});
@@ -118,12 +131,20 @@ function create({post,now=Date.now,ready=()=>true,scope=()=>''}={}){
  }
  // 저장·끄기는 한 번에 하나만. 실패하면 화면의 상태를 바꾸지 않고 이유를 남긴다.
  async function write(body){
-  check();if(working)return false;working=true;const n=epoch;
+  check();if(working)return false;working=true;turn++;const n=epoch;
   try{if(busy)await busy.catch(()=>{});const v=await call(body);data=v;at=now();error=null;failedAt=0;full=new Map();return true}catch(e){fail(e);return false}finally{if(n===epoch)working=false}
  }
  return {load,clear,state(){check();return {data,error,working,loading:!!busy,full,ready:ready()}},
   save:(list,alert)=>list?.length?write({op:'save',alert:alert===true,list}):Promise.resolve(false),off:()=>write({op:'off'}),
   async more(code){check();try{const v=await call({op:'one',code});if(v.stocks?.[0])full.set(code,v.stocks[0]);return true}catch(e){fail(e);return false}},
+  // 뉴스가 막혀 있으면 구글 스크립트로 대신 채워 달라고 한다. 한 번에 3종목, 더 남았으면 1분 뒤, 아니면 10분 뒤에 다시.
+  // 실패해도 화면의 자료와 안내는 그대로 두고(옛 중계는 이 요청을 모름), 그 사이 저장·끄기를 눌렀으면 늦게 온 답은 버린다.
+  async fill(){
+   check();if(!data?.on||working||filling||error||fillAt>now())return false;
+   if(data.news.state==='ok'&&data.stocks.every(s=>['ok','WAIT'].includes(s.news.state)))return false;
+   filling=true;fillAt=now()+SYNC_MS;const n=epoch,mine=turn;
+   try{const v=await call({op:'fill'});if(mine!==turn)return false;if(v.more)fillAt=now()+60000;data=v;at=now();return true}catch{return false}finally{if(n===epoch)filling=false}
+  },
   // 켜 둔 동안 보유가 바뀌면 10분에 한 번까지 자동으로 맞춘다.
   async sync(current,complete){check();if(!data?.on||working||busy||error)return false;const p=plan(data.stocks,current,complete);if(!p.list||syncAt&&now()-syncAt<SYNC_MS)return false;syncAt=now();return write({op:'save',alert:data.alert,list:p.list})}};
 }
@@ -191,8 +212,32 @@ function render(box,{store,combined=null,complete=false,isEtf,levels,sort='risk'
  out.push(fold('set','알림과 설정 · '+v.stocks.length+'종목',...set));
  box.replaceChildren(...out);return true;
 }
+// 뉴스 화면 맨 앞의 요약. 종목마다 가장 중요한 소식 하나만 보이고, 켜고 끄기와 전체 보기는 홈 카드에 맡긴다.
+const BRIEF_ROWS=6,BRIEF_CSS='.msnb{min-width:0;margin:0 0 10px;padding:10px 12px;border:1px solid #344158;border-radius:10px;background:#111b2d}.msnb h3{margin:0;font-size:16px}.msnb p{margin:4px 0;font-size:13px;color:#aebbd0}.msnb p.msnb-bad{color:#ffd383}.msnb ul{list-style:none;margin:6px 0;padding:0}.msnb li{display:grid;grid-template-columns:minmax(5em,8em) minmax(0,1fr);gap:0 8px;align-items:center;border-top:1px solid #26344b}.msnb li>button{justify-self:stretch;text-align:left;padding:2px 0;border:0;background:none;color:#e9eef7;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.msnb button{min-height:40px;font:inherit;font-size:13px;cursor:pointer}.msnb-go{padding:2px 10px;border:1px solid #40516a;border-radius:8px;background:#172238;color:#e9eef7}.msnb-text{padding:6px 0;font-size:13px;overflow-wrap:anywhere}.msnb-text a{color:#9cc7ff}.msnb-risk{color:#ff9c9c;font-weight:700}.msnb small{color:#aebbd0}.msnb summary{min-height:40px;display:list-item;line-height:40px;cursor:pointer;font-size:13px}';
+function renderBrief(box,{store,now=Date.now(),onPick=()=>{},onHome=()=>{}}={}){
+ const doc=box.ownerDocument||root.document,st=store.state(),v=st.data;
+ box.hidden=st.error==='OWNER_ONLY'||st.ready===false;if(box.hidden){box.replaceChildren();box.dataset.key='';return false}
+ const key=JSON.stringify([v,st.error,Math.floor(now/60000/5)]);if(box.dataset.key===key)return false;box.dataset.key=key;
+ const el=(tag,text,cls)=>{const n=doc.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
+ const btn=(text,go,cls)=>{const b=el('button',text,cls);b.type='button';b.addEventListener('click',go);return b};
+ const out=[el('h3','내 종목 소식')],bad=t=>out.push(el('p',t,'msnb-bad'));
+ if(st.error)bad(st.error+(v?' 아래는 앞서 받은 소식이에요.':''));
+ if(!v){if(!st.error)out.push(el('p','소식을 확인하고 있어요.'));box.replaceChildren(...out);return true}
+ if(!v.on){out.push(el('p','홈에서 내 종목 소식을 켜면 밤사이 공시와 뉴스가 브리핑 앞에 나와요.'),btn('홈에서 켜기',()=>onHome(),'msnb-go'));box.replaceChildren(...out);return true}
+ const b=brief(v,now),note=notices(v,now),line=({s,items:list})=>{
+  const x=list[0],li=el('li'),name=btn(s.name,()=>onPick({code:s.code,name:s.name,market:s.market})),text=el('div',null,'msnb-text');name.title=s.name+' · 종목 분석 열기';
+  text.append(el('span',x.z?'위험 · '+x.z+' ':x.kind==='disc'?'공시 ':'뉴스 ',x.z?'msnb-risk':''));
+  if(x.u){const a=el('a',x.t);a.href=x.u;a.target='_blank';a.rel='noopener noreferrer';text.append(a)}else text.append(el('span',x.t));
+  if(list.length>1)text.append(el('small',' 외 '+(list.length-1)+'건'));li.append(name,text);return li;
+ };
+ out.push(el('p',stamp(b.from)+' 뒤 새 소식 · '+note.plain.join(' · ')));if(note.bad.length)bad(note.bad.join(' '));
+ const list=rows=>{const u=el('ul');u.append(...rows.map(line));return u};
+ if(b.rows.length){out.push(list(b.rows.slice(0,BRIEF_ROWS)));if(b.rows.length>BRIEF_ROWS){const d=el('details');d.append(el('summary','소식 있는 종목 '+(b.rows.length-BRIEF_ROWS)+'개 더'),list(b.rows.slice(BRIEF_ROWS)));out.push(d)}}
+ const tail=[b.quiet.length?b.quiet.length+'종목은 새 소식 없음':'',b.unsure.length?b.unsure.length+'종목은 아직 확인 못 함':''].filter(Boolean);if(tail.length)out.push(el('p',tail.join(' · ')));
+ out.push(btn('홈에서 모두 보기',()=>onHome(),'msnb-go'));box.replaceChildren(...out);return true;
+}
 const readSort=s=>{try{const v=s?.getItem(SORT_KEY);return Object.hasOwn(SORTS,v)?v:'risk'}catch{return 'risk'}},saveSort=(s,v)=>{if(Object.hasOwn(SORTS,v))try{s?.setItem(SORT_KEY,v)}catch{}};
-const api={SORTS,listFrom,plan,clean,items,arrange,periodFrom,emptyText,notices,create,render,readSort,saveSort,CSS};
+const api={SORTS,listFrom,plan,clean,items,arrange,periodFrom,emptyText,notices,briefFrom,brief,create,render,renderBrief,BRIEF_CSS,readSort,saveSort,CSS};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{
  const token=()=>{try{return LS('invest_session_token')||''}catch{return ''}};
