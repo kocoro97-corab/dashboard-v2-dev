@@ -9,13 +9,14 @@
  * - review(): 주도주·대장주 선정 기록과 마감 채점, 그날 장 결과(leaderReview, 10분 보관. 지난 쪽은 1시간).
  * 공개 종목 코드·시세만 보낸다. 계좌번호·수량·금액은 보내지 않는다. */
 const CODE=/^[0-9][0-9A-Z]{5}$/,WATCH_KEY='myinvest_sector_watch_v2',SYNC_KEY='myinvest_stock_store_watch_v1';
-const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,FAIL_TTL=20000,THEME_GAP=30*60000,REVIEW_TTL=10*60000,REVIEW_OLD=60*60000,KST=9*3600000;
+const LEADER_TTL=10*60000,INTRADAY_TTL=2*60000,FAIL_TTL=20000,THEME_GAP=30*60000,THEME_WAIT=5*60000,REVIEW_TTL=10*60000,REVIEW_OLD=60*60000,KST=9*3600000;
 const kstDay=t=>new Date(t+KST).toISOString().slice(0,10);
 function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStorage}catch{return null}}}={}){
  const send=()=>post||(typeof extPost==='function'?extPost:root.extPost);
  let leaderHit=null,leaderJob=null,themeAt=0;const intra=new Map(),notes=new Map();
  async function call(action,body){const fn=send();if(typeof fn!=='function')throw Object.assign(Error('NO_TRANSPORT'),{code:'NO_TRANSPORT'});return fn(action,body)}
- // 코드 → {new20,new60,new52,big,value20,days,high20,high60}. 실패하면 빈 Map(화면은 배지 없이 동작).
+ // 코드 → {new20,new60,new52,big,value20,days,high20,high60,h250}. 실패하면 빈 Map(화면은 배지 없이 동작).
+ // h250: 저장된 일봉(최대 250거래일, 기준일 포함) 안의 최고가. 없으면 null.
  // new52는 true | false | null(일봉이 모자라 판정 안 함). has52: 서버가 52주 값을 주는지(중계가 예전 것이면 false).
  async function leaders({force=false}={}){
   if(!force&&leaderHit&&now()-leaderHit.at<(leaderHit.value.ok?LEADER_TTL:FAIL_TTL))return leaderHit.value;
@@ -26,7 +27,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
     const f=d?.fields,idx=n=>Array.isArray(f)?f.indexOf(n):-1;
     if(d?.success===true&&Array.isArray(d.rows)&&idx('code')===0){
      const map=new Map();for(const r of d.rows)if(Array.isArray(r)&&CODE.test(r[0]))map.set(r[0],{new20:r[idx('new20')]===true,new60:r[idx('new60')]===true,big:r[idx('big')]===true,new52:typeof r[idx('new52')]==='boolean'?r[idx('new52')]:null,
-      value20:Number.isFinite(r[idx('value20')])?r[idx('value20')]:null,days:Number.isSafeInteger(r[idx('days')])?r[idx('days')]:0,high20:r[idx('high20')]??null,high60:r[idx('high60')]??null});
+      value20:Number.isFinite(r[idx('value20')])?r[idx('value20')]:null,days:Number.isSafeInteger(r[idx('days')])?r[idx('days')]:0,high20:r[idx('high20')]??null,high60:r[idx('high60')]??null,h250:r[idx('h250')]>0?r[idx('h250')]:null});
      value={ok:true,map,storedDays:Number.isSafeInteger(d.storedDays)?d.storedDays:0,day:typeof d.tradingDay==='string'?d.tradingDay:null,has52:idx('new52')>=0};
     }
    }catch{}
@@ -51,10 +52,13 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
   try{const d=await call('krxWatch',{codes:list});if(d?.success===true){try{s?.setItem(SYNC_KEY,sig)}catch{}return {ok:true,count:list.length}}}catch{}
   return {ok:false};
  }
+ // 평일 휴장일과 장이 열리기 전에 받은 것은 직전 거래일 값이므로 오늘 날짜로 저장하지 않는다(늦게 여는 날은 그 시각부터).
+ // at: 목록을 받기 시작한 시각. 개장 직후에는 원천이 아직 앞 값을 줄 수 있어 5분을 더 기다린다.
  // 테마 요약: no·이름·등락률·거래대금 합계(네이버 원천 단위)·대장주(거래대금 1위).
- async function saveThemes(top){
-  const t=now(),k=new Date(t+KST),w=k.getUTCDay();
-  if(w===0||w===6||t-themeAt<THEME_GAP||!Array.isArray(top)||!top.length)return {ok:false,skipped:true};
+ async function saveThemes(top,{at=now()}={}){
+  const t=now(),k=new Date(t+KST),w=k.getUTCDay(),today=kstDay(t);
+  const opened=Date.parse(today+'T00:00:00+09:00')+(root.MyInvestKrxSavedClosePanel?.openMinute?.(today)??540)*60000+THEME_WAIT;
+  if(w===0||w===6||root.MYInvestMarketRestV1?.off?.('KR',t)===true||!(at>=opened)||t-themeAt<THEME_GAP||!Array.isArray(top)||!top.length)return {ok:false,skipped:true};
   const themes=[];
   for(const x of top.slice(0,300)){
    const no=String(x?.no??'');if(!/^[0-9A-Za-z_-]{1,20}$/.test(no)||typeof x.name!=='string'||!x.name)continue;
@@ -65,7 +69,7 @@ function create({post,now=()=>Date.now(),storage=()=>{try{return root.localStora
   }
   if(!themes.length)return {ok:false};
   themeAt=t;
-  try{const d=await call('krxThemeSave',{day:kstDay(t),themes});return {ok:d?.success===true,saved:d?.saved}}catch{themeAt=0;return {ok:false}}
+  try{const d=await call('krxThemeSave',{day:today,themes});return {ok:d?.success===true,saved:d?.saved}}catch{themeAt=0;return {ok:false}}
  }
  // 원장 저장 행 → 최근 20일 안의 국내 매매만 (날짜, 종목) 고정.
  async function pinTrades(rows){

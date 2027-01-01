@@ -95,7 +95,7 @@ function usPool(v,day){
 const whyText=c=>c==='NOT_RELAY'?'주도주는 개발 중계로 연결했을 때만 볼 수 있어요.':/AUTH|로그인/.test(c)?'로그인 후 표시돼요.':/SCOPE_BLOCKED|BAD_REQUEST/.test(c)?'서버에 새 주도주 기준이 아직 올라가지 않았어요.':/EMPTY/.test(c)?'오늘 5분 기록이 아직 없어요.':/BUSY|RATE_LIMIT|COOLDOWN/.test(c)?'서버가 붐벼 받지 못했어요. 잠시 뒤 다시 확인해요.':'받지 못했어요. 잠시 뒤 다시 확인해요.';
 function create({post,read,top,now=()=>Date.now()}={}){
  const held={KR:null,US:null},busy={KR:null,US:null},charts=new Map();
- const krOpen=()=>{const d=new Date(now()+KST),m=d.getUTCHours()*60+d.getUTCMinutes(),w=d.getUTCDay();return w>0&&w<6&&m>=535&&m<950};
+ const krOpen=()=>{if(root.MYInvestMarketRestV1?.off?.('KR',now()))return false;const d=new Date(now()+KST),m=d.getUTCHours()*60+d.getUTCMinutes(),w=d.getUTCDay();return w>0&&w<6&&m>=535&&m<950};
  const keep=(market,value,key)=>{held[market]={at:now(),key,value:Object.freeze({...value,received:now()})};return held[market].value};
  // 테마만 새로 왔으면 받아 둔 하루 기록으로 다시 고르기만 한다(서버에 묻지 않는다).
  const again=(h,themes,key)=>{const {received,note,failed}=h.value;h.key=key;h.value=Object.freeze({ok:true,...krResult(h.raw,themes),received,...(failed?{note,failed}:{})});return h.value};
@@ -143,24 +143,26 @@ function create({post,read,top,now=()=>Date.now()}={}){
     // 확인한 만큼은 '종합' 순 그대로 두고, 확인하지 못한 종목 수를 함께 알린다.
     const lead=seen.filter(x=>x.leader),only=radarApi()?.uniqueStocks?.(lead).map(r=>r.x)??lead;only.forEach((x,k)=>{x.rank=k+1;x.top='';x.themes=[]});
     const list=[...lead,...seen.filter(x=>!x.leader)];
-    return keep('US',{ok:true,market:'US',day:day||'',listAt:v.at,stale:!!v.stale,state:usApi().marketState(v,now()).text,live,list,leaders:only,all:new Map(seen.map(x=>[x.code,x])),passed:pool.length,unknown:seen.filter(x=>x.unknown.length).length,missing:0,left:limit-i,themed:false,...(code?{failed:true,note:whyText(code)}:{})},'');
+    return keep('US',{ok:true,market:'US',day:day||'',listAt:v.at,from:{at:v.at,rows:[{at:v.rows.reduce((a,x)=>x.at>a?x.at:a,0)||null}]},stale:!!v.stale,state:usApi().marketState(v,now()).text,live,list,leaders:only,all:new Map(seen.map(x=>[x.code,x])),passed:pool.length,unknown:seen.filter(x=>x.unknown.length).length,missing:0,left:limit-i,themed:false,...(code?{failed:true,note:whyText(code)}:{})},'');
    }catch(e){return lose('US',String(e?.code||e?.message||''),'')}finally{busy.US=null}})();
   return busy.US;
  }
  const peek=market=>held[market]?.value||null;
  return {kr,us,peek,find:(market,code)=>peek(market)?.all?.get(code)||null};
 }
+// 미국 장 상태는 고른 때의 것을 들고 있지 않고, 묻는 때의 시각으로 다시 본다(장이 끝나면 '정규장'이 아니다).
+const usNow=(v,t)=>v.from?usApi().marketState(v.from,t):{live:!!v.live,text:v.state||''};
 // 언제 값인지 한 줄. 오늘이 아니거나 오래되면 그대로 드러낸다.
 function basisText(v,t=Date.now()){
  if(!v?.ok)return '';
- if(v.market==='US')return (v.stale?'지난 목록 · ':'')+(v.state||'')+(v.day?' · '+v.day.slice(5).replace('-','/')+' 미국장':'')+' 기준';
+ if(v.market==='US')return (v.stale?'지난 목록 · ':'')+usNow(v,t).text+(v.day?' · '+v.day.slice(5).replace('-','/')+' 미국장':'')+' 기준';
  const today=new Date(t+KST).toISOString().slice(0,10),clock=/^\d{4}$/.test(v.t)?v.t.slice(0,2)+':'+v.t.slice(2):'';
  return (v.day===today?'오늘':v.day.slice(5).replace('-','/'))+(clock?' '+clock:'')+' 5분 기록 기준'+(v.day===today?'':'(지난 거래일 값)');
 }
 // 오늘 값이 아니거나, 장중인데 15분 넘게 묵은 값인지. 화면에 기준 시각을 드러낼지 정한다.
 function late(v,t=Date.now()){
  if(!v?.ok)return false;const k=new Date(t+KST),m=k.getUTCHours()*60+k.getUTCMinutes();
- if(v.market==='US')return !!v.stale||!v.live;
+ if(v.market==='US')return !!v.stale||!usNow(v,t).live;
  if(v.day!==k.toISOString().slice(0,10)||!/^\d{4}$/.test(v.t))return true;
  return Math.min(m,930)-(Number(v.t.slice(0,2))*60+Number(v.t.slice(2)))>15;
 }
