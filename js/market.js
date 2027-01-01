@@ -53,6 +53,10 @@ function validNhFutureContract(d,now=Date.now()){
  const date=new Date(Date.UTC(y,m-1,day)),today=new Date(now+9*3600000).toISOString().slice(0,10).replace(/-/g,'');
  return date.toISOString().slice(0,10).replace(/-/g,'')===d.expiry&&d.expiry>=today&&String(y%10)===d.code?.[3]&&'123456789ABC'[m-1]===d.code?.[4];
 }
+// 선물 관측은 4일까지 쓰되, 직전 거래일 뒤로 낮 장이 열리지 않았으면 연휴가 길어도 쓴다(market-rest-v1.js).
+const recentFuture=at=>Date.now()-at<=4*86400000||globalThis.MYInvestMarketRestV1?.unopenedSince?.(at)===true;
+// 쉬는 날 중계가 저장해 둔 값을 주면 그것을 받은 시각(지금 받은 것처럼 적지 않고, 다시 묻지도 않는다).
+const savedReceipt=(id,d)=>Number.isSafeInteger(d?.savedAt)&&d.savedAt>0&&d.savedAt<=Date.now()&&globalThis.MYInvestMarketRestV1?.resting?.(id)===true?d.savedAt:null;
 // Presentation-only receipt. Never feed an old failed NH read into Q, QT, NQ or any analysis.
 const lastNhFuture=new Map();
 let lastNhFutureOwner=null,lastNhFutureConfig=null;
@@ -129,8 +133,8 @@ async function fillNH(requested=Object.keys(NHF),{isCurrent,signal}={}){
   const scope=LS('invest_session_token'),r=await nhFetch(ids.map(id=>({k:id,t:'fut',c:NHF[id]})),{signal});if(scope!==LS('invest_session_token')||!current())return {ok:0,fail:0,discarded:true};
   if(!r.ok){ids.forEach(id=>{traceFuture('nh',id,r.stage||futureLinkFailure(r.code,r.http));retainNhFutureOnFailure(id,r.code,r.http);delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};window.ReadStatus?.note({code:r.code,http:r.http,verifiedLayer:r.layer},{scope:'public',key:'future:'+id})});NH_STATUS='실패 · '+r.msg+' · '+t;return{ok:0,fail:ids.length}}
   let ok=0;const ds=[],er=[];
-  ids.forEach(id=>{const d=r.data[id],validObservation=d&&Number.isFinite(d.observedAt)&&d.observedAt>0&&d.observedAt<=Date.now()+300000&&Date.now()-d.observedAt<=4*86400000;
-    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null,...(r.heldAt?{closedCopy:true}:{})};SRC[id]='H';QT[id]=r.heldAt??Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);traceFuture('nh',id,'applied_memory');ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
+  ids.forEach(id=>{const d=r.data[id],validObservation=d&&Number.isFinite(d.observedAt)&&d.observedAt>0&&d.observedAt<=Date.now()+300000&&recentFuture(d.observedAt),heldAt=savedReceipt(id,d)??r.heldAt;
+    if(d&&(id!=='k4'||validObservation&&validNhFutureContract(d))&&Number.isFinite(d.p)&&d.p>0&&Number.isFinite(d.prev)&&d.prev>0&&typeof d.code==='string'&&new RegExp('^'+NHF[id]+'[0-9][1-9ABC]000$').test(d.code)){NQ[id]={p:d.p,prev:d.prev,basis:d.basis,t:d.t||t,at:t,code:d.code,expiry:d.expiry||null,contractVerified:d.contractVerified===true};Q[id]={p:d.p,prev:d.prev,observedAt:d.observedAt||null,contractCode:d.code||null,expiry:d.expiry||null,contractVerified:d.contractVerified===true,observationKind:d.observationKind||null,marketState:d.marketState||'UNVERIFIED',delayStatus:d.delayStatus||'UNVERIFIED',volume:Number.isFinite(d.volume)?d.volume:null,turnover:Number.isFinite(d.turnover)?d.turnover:null,...(heldAt?{closedCopy:true}:{})};SRC[id]='H';QT[id]=heldAt??Date.now();rememberNhFuture(id,d);rootFutureStatus(id,null);traceFuture('nh',id,'applied_memory');ok++;ds.push(id+':'+d.code+'('+d.dir+')')}
     else{const providerError=(r.errors||{})[id];traceFuture('nh',id,!d?'missing_payload':id==='k4'&&!validObservation?'invalid_observation':![d.p,d.prev].every(v=>Number.isFinite(v)&&v>0)?'invalid_quote':'invalid_contract');retainNhFutureOnFailure(id,providerError||(!d?'NH_NO_PRICE':'REJECTED_DATA'));delete NQ[id];if(SRC[id]==='H'){delete Q[id];delete SRC[id];delete QT[id]};rootFutureStatus(id,providerError||(!d?'NH_NO_PRICE':id==='k4'&&!validObservation?'NH_OBSERVATION':id==='k4'&&!validNhFutureContract(d)?'NH_CONTRACT':'NH_NO_PRICE'));er.push(id+': '+((r.errors||{})[id]||(d?'계약·관측시각 또는 시세 검증 실패':'응답 없음')))}});
   NH_STATUS='선물 '+ok+'/'+ids.length+' 성공 · '+t+(ds.length?' · '+ds.join(' '):'')+(er.length?' · 실패 '+er.join(' / '):'');
   return{ok:ok,fail:ids.length-ok};
@@ -222,7 +226,7 @@ async function getTxt(targetUrl,options={}){
     const requestOptions={...(signal?{signal}:options.sharedPublic===true?{sharedPublic:true,sharedTag:options.sharedTag}:{}),waitForCooldown:false,...(options.dailyForce===true?{dailyForce:true}:{})};
     const read=typeof DashboardTransport!=='undefined'?(options.marketCore?DashboardTransport.marketPublicRead??DashboardTransport.publicRead:DashboardTransport.publicRead):null;
     const r=await (read?read(targetUrl,requestOptions):fetch(fullUrl,{signal}));
-    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;if(Number.isSafeInteger(r.receivedAt))options.onReceipt?.(r.receivedAt);if(r.stale===true)options.onStale?.();return x}}
+    if(r.ok){const x=await r.text();if(typeof x==='string'&&x.trim()){NET.ok++;if(Number.isSafeInteger(r.receivedAt))options.onReceipt?.(r.receivedAt);noteSavedCopy(targetUrl,r.stale===true?x:null);if(r.stale===true)options.onStale?.();return x}}
     options.onReadFailure?.(r.ok?'missing_payload':futureLinkFailure(null,r.status));
     NET.fail++;
   }catch(e){
@@ -240,6 +244,14 @@ async function getTxt(targetUrl,options={}){
   }finally{if(t!==null)clearTimeout(t)}
   return null;
 }
+// 미국 종목 1년 일봉을 원천에서 못 받아 중계가 저장해 둔 지난 본문을 준 경우. 같은 읽기를 나눠 쓴 화면도 알 수 있게 본문으로 견준다.
+const SAVED_COPY=new Map();
+function noteSavedCopy(url,text){
+  if(!/\/v8\/finance\/chart\/[A-Z-]+\?interval=1d&range=1y$/.test(url))return;
+  SAVED_COPY.delete(url);if(text===null)return;
+  SAVED_COPY.set(url,text);if(SAVED_COPY.size>12)SAVED_COPY.delete(SAVED_COPY.keys().next().value);
+}
+const isSavedCopy=(url,text)=>typeof text==='string'&&SAVED_COPY.get(url)===text;
 // Original relay receipt for a body reused after route departure; absent means just received.
 const RECEIPT_AT=new WeakMap(),receiptAt=j=>{const at=j&&typeof j==='object'?RECEIPT_AT.get(j):undefined;return Number.isSafeInteger(at)&&at<=Date.now()?at:Date.now()};
 // Confirmed regular-close references for fixed public indices (owner-approved
