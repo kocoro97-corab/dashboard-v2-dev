@@ -7,7 +7,9 @@
  *  - 오늘 날짜의 값이 오면 달력이 틀린 것이므로 그날은 평소처럼 묻는다.
  *  - 실패한 답·일부만 온 답·서버가 대신 준 지난 값은 보관하지 않는다.
  * 거래일에는 아무것도 바꾸지 않는다. 환율·해외 선물·금리·뉴스·계좌는 다루지 않는다(국내 지수 선물은 한국 휴장일에 함께 쉰다).
- * 종목 코드를 담아 보낸 요청의 답은 이 탭의 기억에만 두고, 코드 없는 공개 시세만 이 기기에 남긴다(로그아웃하면 지운다).
+ * 종목 코드를 담아 보낸 요청의 답은 이 탭의 기억에만 두고, 코드 없는 공개 시세만 이 기기에 남긴다.
+ * 로그아웃하면(로그인 시간이 끝난 때도 같다) 정해진 공개 지수의 시세·차트만 남기고 모두 지운다. 지수 주소는 누구에게나 같아
+ * 보유·관심 종목을 드러내지 않는다. 남긴 지수 자료도 로그인해야 화면에 쓰인다.
  */
 (function(root){
 'use strict';
@@ -45,6 +47,8 @@ function closeDay(market,at){
 }
 // ---- 어떤 요청인지 ----
 const US_INDEX=new Set(['^GSPC','^IXIC','^DJI','^SOX','^NDX','^RUT','^VIX','^TNX','^IRX']),KR_INDEX=new Set(['^KS11','^KQ11']);
+// 네이버 지수 일봉(종목 화면 상세 차트 '일', 시장추세 예비 조회). 두 쪽을 함께 받아 잇는다.
+const KR_INDEX_DAILY=/^https:\/\/m\.stock\.naver\.com\/api\/index\/(KOSPI|KOSDAQ)\/price\?pageSize=60&page=[12]$/,secondPage=key=>key.endsWith('&page=2')&&KR_INDEX_DAILY.test(key.slice(4));
 // 공개 시세 주소 → 'KR' | 'US' | null(환율·선물·금리·뉴스처럼 따로 도는 것).
 function urlMarket(url){
  let u;try{u=new URL(url)}catch{return null}
@@ -54,7 +58,7 @@ function urlMarket(url){
   return KR_INDEX.has(s)||/^[0-9][0-9A-Z]{5}\.K[SQ]$/.test(s)?'KR':US_INDEX.has(s)||/^[A-Z]{1,5}([.-][A-Z]{1,2})?$/.test(s)?'US':null;
  }
  if(h==='polling.finance.naver.com')return /^\/api\/realtime\/domestic\/(index|stock)\//.test(p)?'KR':null;
- if(h==='m.stock.naver.com')return /^\/api\/stocks\/(theme|industry)(\/|$)/.test(p)?'KR':null;
+ if(h==='m.stock.naver.com')return /^\/api\/stocks\/(theme|industry)(\/|$)/.test(p)||KR_INDEX_DAILY.test(url)?'KR':null;
  if(h==='stock.naver.com')return /^\/api\/domestic\/market\/theme(\/|$)/.test(p)||p==='/api/securityFe/api/index/KOSPI/integration'?'KR':p==='/api/polling/worldstock/index'?'US':null;
  if(h==='finance.daum.net')return /^\/api\/(quotes|charts)\/A[0-9][0-9A-Z]{5}(\/|$)/.test(p)?'KR':null;
  if(h==='api.stock.naver.com')return /^\/(stock|etf|chart\/foreign\/item)\//.test(p)?'US':null;
@@ -64,6 +68,49 @@ function urlMarket(url){
 const OWN=/\/chart\/(%5E|\^)(VIX|TNX|IRX)(\?|$)/i;
 // 이 지수에 오늘 날짜가 적혀 오면 달력이 틀린 것으로 본다.
 const PROOF=/\/chart\/(%5E|\^)(KS11|KQ11|GSPC|IXIC|DJI)(\?|$)|\/realtime\/domestic\/index\//i;
+// 로그아웃해도 기기에 남기는 주소: 정해진 지수의 시세·차트뿐이다. 모양이 조금이라도 다르면 지운다.
+const NAVER_WORLD=new Set(['.INX','.IXIC','.DJI','.SOX','.VIX']),SPAN=/^\?interval=(1d|1wk|1mo)&range=(1d|3mo|1y|2y|5y|10y|max)$/;
+function indexUrl(url){
+ let u;try{u=new URL(url)}catch{return false}
+ if(u.href!==url||u.username||u.password||u.port||u.hash||!urlMarket(url))return false;const h=u.hostname,p=u.pathname;
+ if(h==='query1.finance.yahoo.com'){let s;try{s=decodeURIComponent(p.slice(p.lastIndexOf('/')+1))}catch{return false}return (KR_INDEX.has(s)||US_INDEX.has(s))&&SPAN.test(u.search)}
+ if(h==='polling.finance.naver.com')return /^\/api\/realtime\/domestic\/index\/(KOSPI|KOSDAQ)$/.test(p)&&!u.search;
+ if(h==='m.stock.naver.com')return KR_INDEX_DAILY.test(url);
+ if(h!=='stock.naver.com'||p!=='/api/polling/worldstock/index')return false;
+ const m=/^\?reutersCodes=([.A-Z,]+)$/.exec(u.search);return !!m&&m[1].split(',').every(c=>NAVER_WORLD.has(c));
+}
+const stays=key=>typeof key==='string'&&key.startsWith('url|')&&indexUrl(key.slice(4));
+// ---- 화면에 적을 마감 날짜 ----
+const quoteMarket=id=>KR_INDEX.has(id)||id==='k3'||id==='k4'?'KR':US_INDEX.has(id)?'US':null;
+// 이 지수·국내 지수 선물이 지금 쉬는 시장의 것인지. 변동성 지수와 금리는 주말에만 쉰다.
+function resting(id,at=Date.now()){const m=quoteMarket(id);return !!m&&off(m,at)&&(!OWN.test('/chart/'+id)||weekend(clock(m,at).day))}
+// 그 거래일의 마감 값이 적히는 시각(분) [부터, 앞까지]. 금리 지수의 마지막 값은 마감 직전(15:59)으로 적힌다.
+// 국내 지수 선물의 정규장은 15:45에 끝나고, 18:00부터는 밤 거래 값이라 마감이 아니다.
+function closeSpan(id,day){
+ if(id==='k3'||id==='k4')return [945,1080];if(quoteMarket(id)==='KR')return [930,1440];
+ return [(root.MYInvestUsTopV1?.closing?.(day)?.close||960)-(id==='^TNX'||id==='^IRX'?2:0),1440];
+}
+// 쉬는 시장의 값이 직전 거래일 마감 뒤에 적힌 것이면 그 거래일(YYYY-MM-DD), 아니면 null. 날짜를 모르거나 장중 값이면 마감이라 하지 않는다.
+function closeOf(id,observedAt,at=Date.now()){
+ if(!Number.isFinite(observedAt)||observedAt<=0||observedAt>at||!resting(id,at))return null;
+ const m=quoteMarket(id),last=lastDay(m,at),c=clock(m,observedAt);if(c.day!==last)return null;
+ const [from,until]=closeSpan(id,last);return c.minute>=from&&c.minute<until?last:null;
+}
+// 미국 지수의 시세 한 건은 20시 전에 받았어도, 원천 시각이 그날 마감 뒤이고 마감 45분 뒤(늦게 오는 시세까지 반영된 때)에 받았으면 그날 마감 자료다.
+// 중계의 예약 저장은 토요일 07시(뉴욕 금요일 저녁)에 멈춰, 보통 주말의 저장본이 모두 이렇다. 다음 날이 쉬는 날이 아니면 null.
+const QUOTE=/^https:\/\/query1\.finance\.yahoo\.com\/v8\/finance\/chart\/([^/?]+)\?interval=1d&range=1d$/,LATE=45;
+function earlyClose(url,text,at){
+ try{
+  const id=decodeURIComponent(QUOTE.exec(url)?.[1]??'');if(!US_INDEX.has(id))return null;
+  const got=clock('US',at);if(closedDay('US',got.day)||!closedDay('US',shift(got.day,1)))return null;
+  const seen=JSON.parse(text)?.chart?.result?.[0]?.meta?.regularMarketTime*1000;if(!Number.isFinite(seen)||seen>at)return null;
+  const [from]=closeSpan(id,got.day),o=clock('US',seen);return o.day===got.day&&o.minute>=from&&got.minute>=from+LATE?got.day:null;
+ }catch{return null}
+}
+// 봉이 적힌 날(그 시장 시각).
+const barDay=(id,t)=>{const m=quoteMarket(id);return m&&Number.isFinite(t)?clock(m,t).day:null};
+// 쉬는 시장의 직전 거래일. 거래일이면 null.
+const restSince=(market,at=Date.now())=>off(market,at)?lastDay(market,at):null;
 // 서버 저장본·시세 읽기(쓰기·계좌·알림은 없음).
 const ACTIONS=Object.freeze({krxDayTop:'KR',krxIntradayTop:'KR',krxIntraday:'KR',krxStockDaily:'KR',krxStockSeries:'KR',krxPeriodTop:'KR',krxEtfTop:'KR',krxLeaders:'KR',krxLeaderChange:'KR',nhExternalQuotes:'KR',nhQuotes:'KR',
  usTop:'US',nhUsQuotes:'US',nhUsDaily:'US'});
@@ -103,13 +150,17 @@ function disk(idb){
    req.onsuccess=()=>{db=req.result;if(over){db.close();return}try{db.onversionchange=()=>db.close();const tx=db.transaction(STORE,mode);tx.oncomplete=end;tx.onerror=tx.onabort=end;work(tx.objectStore(STORE),v=>{out=v})}catch{end()}};
   }catch{end()}
  });
- return {all:()=>run('readonly',(s,set)=>{const r=s.getAll();r.onsuccess=()=>set(r.result)}),put:e=>run('readwrite',s=>s.put(e)),drop:keys=>run('readwrite',s=>keys.forEach(k=>s.delete(k))),clear:()=>run('readwrite',s=>s.clear())};
+ return {all:()=>run('readonly',(s,set)=>{const r=s.getAll();r.onsuccess=()=>set(r.result)}),put:e=>run('readwrite',s=>s.put(e)),drop:keys=>run('readwrite',s=>keys.forEach(k=>s.delete(k))),clear:()=>run('readwrite',s=>s.clear()),
+  // 남길 것만 두고 지운다. 목록을 못 읽으면 모두 지운다.
+  prune:ok=>run('readwrite',s=>{const r=s.getAllKeys();r.onerror=e=>{e.preventDefault();s.clear()};r.onsuccess=()=>{for(const k of r.result)if(!ok(k))s.delete(k)}})};
 }
 function create({now=()=>Date.now(),store=(()=>{try{return root.indexedDB?disk(root.indexedDB):null}catch{return null}})()}={}){
  const held=new Map(),stats={hits:0,stored:0};let bytes=0,loaded=!store,era=0;
  const remove=key=>{const e=held.get(key);if(e){bytes-=e.text.length;held.delete(key)}};
  const live=(e,t)=>{
   if(!off(e.market,t)||e.last!==lastDay(e.market,t)||t<e.at)return false;if(e.final)return true;
+  // 지수 일봉의 둘째 쪽은 옛 날짜만 담으므로 첫 쪽을 따른다. 첫 쪽을 나중에 다시 받았으면 잇는 자리가 어긋나 함께 다시 받는다.
+  if(secondPage(e.key)){const one=held.get(e.key.slice(0,-1)+'1');return !!one&&one.at<=e.at+60000&&live(one,t)}
   const a=clock(e.market,e.at),n=clock(e.market,t);return closedDay(e.market,a.day)&&a.minute>=NOON&&!FILLED_LATER.test(e.key)?a.day===n.day:t-e.at<HOUR;
  };
  const ready=loaded?Promise.resolve():(async()=>{const mine=era;
@@ -117,16 +168,16 @@ function create({now=()=>Date.now(),store=(()=>{try{return root.indexedDB?disk(r
    for(const e of await store.all()||[]){
     const sound=ZONE[e?.market]&&typeof e.key==='string'&&typeof e.text==='string'&&e.text.length<=MAX_ONE&&Number.isSafeInteger(e.at)&&DATE.test(e.last||'');
     const keep=sound&&t>=e.at&&(off(e.market,t)?e.last===lastDay(e.market,t):e.last===clock(e.market,t).day);
-    if(!keep||held.size>=MAX_ENTRIES||bytes+e.text.length>MAX_BYTES)gone.push(e?.key);else if(mine===era&&!held.has(e.key)){held.set(e.key,e);bytes+=e.text.length}
+    if(!keep||held.size>=MAX_ENTRIES||bytes+e.text.length>MAX_BYTES)gone.push(e?.key);else if((mine===era||stays(e.key))&&!held.has(e.key)){held.set(e.key,e);bytes+=e.text.length}
    }
    if(gone.length)void store.drop(gone.filter(k=>typeof k==='string'));
   }catch{}loaded=true})();
  function take(key,market){
   const e=held.get(key);if(!e||e.market!==market||!live(e,now()))return null;stats.hits++;return {text:e.text,at:e.at,final:e.final};
  }
- function put(key,market,text,{at=now(),day=null,done=false,keep=false,proof=false}={}){
+ function put(key,market,text,{at=now(),day=null,done=false,keep=false,proof=false,close=null}={}){
   const t=now();if(typeof text!=='string'||!text||text.length>MAX_ONE||!Number.isSafeInteger(at)||at>t)return false;
-  const last=closeDay(market,at);if(!last)return false;
+  const last=closeDay(market,at)??close;if(!last)return false;
   if(day&&day>last){if(proof&&day===clock(market,t).day)wrong[market]=day;return false}
   const e={key,market,text,at,last,keep,final:!day||done||day===last};
   // 거래일 저녁에 받은 날짜 없는 답은 마감 자료인지 알 수 없어 쉬는 날에 한 번 더 확인한다.
@@ -143,17 +194,22 @@ function create({now=()=>Date.now(),store=(()=>{try{return root.indexedDB?disk(r
  const api={ready,take,put,waiting,
   url:{market:marketOf,held:url=>{const m=marketOf(url),e=m&&held.get('url|'+url);return !!e&&live(e,now())},
    take:url=>{const m=marketOf(url);return m?take('url|'+url,m):null},
-   put:(url,text,at)=>{const m=marketOf(url);return m?put('url|'+url,m,text,{at,day:textDay(text,m),keep:true,proof:PROOF.test(url)}):false}},
+   put:(url,text,at=now())=>{
+    // 변동성 지수·금리의 금요일 마감 자료는 금요일 저녁에 받았어도 주말에 쓰도록 남긴다.
+    const close=earlyClose(url,text,at),m=marketOf(url)??(close&&weekend(shift(close,1))?'US':null);
+    return m?put('url|'+url,m,text,{at,day:textDay(text,m),keep:true,proof:PROOF.test(url),close}):false}},
   action:{market:name=>Object.hasOwn(ACTIONS,name)?ACTIONS[name]:null,
-   take:(name,extra)=>{const m=api.action.market(name),e=m&&take(actionKey(name,extra),m);if(!e)return null;try{return JSON.parse(e.text)}catch{return null}},
+   take:(name,extra)=>api.action.peek(name,extra)?.data??null,
+   // 받은 시각까지 함께 준다(화면이 지금 받은 것처럼 적지 않게).
+   peek:(name,extra)=>{const m=api.action.market(name),e=m&&take(actionKey(name,extra),m);if(!e)return null;try{return {data:JSON.parse(e.text),at:e.at}}catch{return null}},
    put:(name,extra,data)=>{const m=api.action.market(name);if(!m||!closeDay(m,now()))return false;const a=answerDay(name,extra,data,now());if(!a.ok)return false;
     return put(actionKey(name,extra),m,JSON.stringify(data),{day:a.day,done:a.done===true,keep:!extra?.codes,proof:m==='KR'&&!['nhExternalQuotes','nhQuotes'].includes(name)})}},
-  // 접속이 바뀌면 종목 코드를 담은 답을 버리고, 로그아웃하면 기기에 남긴 것까지 모두 지운다.
-  clear:({disk:all=false}={})=>{if(all)era++;for(const [k,e] of [...held])if(all||!e.keep)remove(k);return all&&store?store.clear():Promise.resolve()},
+  // 접속이 바뀌면 종목 코드를 담은 답을 버리고, 로그아웃하면 공개 지수 자료만 남기고 기기에 둔 것까지 모두 지운다.
+  clear:({disk:all=false}={})=>{if(all)era++;for(const [k,e] of [...held])if(all?!stays(k):!e.keep)remove(k);return all&&store?store.prune(stays):Promise.resolve()},
   state:()=>({...stats,held:held.size,bytes,loaded})};
  return Object.freeze(api);
 }
-const api={off,open,lastDay,closeDay,urlMarket,actionKey,answerDay,textDay,create};
+const api={off,open,lastDay,closeDay,resting,closeOf,barDay,restSince,indexUrl,urlMarket,actionKey,answerDay,textDay,create};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{root.MYInvestMarketRestV1=api;if(!root.__MYINVEST_TEST_NO_AUTOSTART)api.shared=create()}
 })(globalThis);
