@@ -90,12 +90,22 @@ function closeSpan(id,day){
  if(id==='k3'||id==='k4')return [945,1080];if(quoteMarket(id)==='KR')return [930,1440];
  return [(root.MYInvestUsTopV1?.closing?.(day)?.close||960)-(id==='^TNX'||id==='^IRX'?2:0),1440];
 }
-// 쉬는 시장의 값이 직전 거래일 마감 뒤에 적힌 것이면 그 거래일(YYYY-MM-DD), 아니면 null. 날짜를 모르거나 장중 값이면 마감이라 하지 않는다.
-function closeOf(id,observedAt,at=Date.now()){
- if(!Number.isFinite(observedAt)||observedAt<=0||observedAt>at||!resting(id,at))return null;
+// 직전 거래일 정규장이 끝난 뒤에 적힌 값이면 그 거래일(YYYY-MM-DD), 아니면 null. 날짜를 모르거나 장중 값이면 마감이라 하지 않는다.
+function closeSeen(id,observedAt,at){
+ if(!Number.isFinite(observedAt)||observedAt<=0||observedAt>at)return null;
  const m=quoteMarket(id),last=lastDay(m,at),c=clock(m,observedAt);if(c.day!==last)return null;
  const [from,until]=closeSpan(id,last);return c.minute>=from&&c.minute<until?last:null;
 }
+// 쉬는 시장의 직전 거래일 마감 값이면 그 거래일, 아니면 null.
+const closeOf=(id,observedAt,at=Date.now())=>resting(id,at)?closeSeen(id,observedAt,at):null;
+// 이 지수의 정규장이 오늘 아직 열리지 않았는지(거래일의 개장 전). 국내 지수 선물은 주식보다 15분 먼저 연다.
+function beforeOpen(id,at){
+ const m=quoteMarket(id);if(!m||off(m,at))return false;const n=clock(m,at);
+ return n.minute<(m==='KR'?(root.MyInvestKrxSavedClosePanel?.openMinute?.(n.day)??540)-(id==='k3'||id==='k4'?15:0):570);
+}
+// 가장 최근 마감 값인지: 직전 거래일 마감 값이고 그 뒤로 정규장이 열리지 않았으면(쉬는 날이거나 개장 전) 그 거래일, 아니면 null.
+// 연휴가 길면 날 수로는 오래돼 보여도 이보다 새로운 값이 없다.
+const latestClose=(id,observedAt,at=Date.now())=>resting(id,at)||beforeOpen(id,at)?closeSeen(id,observedAt,at):null;
 // 미국 지수의 시세 한 건은 20시 전에 받았어도, 원천 시각이 그날 마감 뒤이고 마감 45분 뒤(늦게 오는 시세까지 반영된 때)에 받았으면 그날 마감 자료다.
 // 중계의 예약 저장은 토요일 07시(뉴욕 금요일 저녁)에 멈춰, 보통 주말의 저장본이 모두 이렇다. 다음 날이 쉬는 날이 아니면 null.
 const QUOTE=/^https:\/\/query1\.finance\.yahoo\.com\/v8\/finance\/chart\/([^/?]+)\?interval=1d&range=1d$/,LATE=45;
@@ -106,6 +116,14 @@ function earlyClose(url,text,at){
   const seen=JSON.parse(text)?.chart?.result?.[0]?.meta?.regularMarketTime*1000;if(!Number.isFinite(seen)||seen>at)return null;
   const [from]=closeSpan(id,got.day),o=clock('US',seen);return o.day===got.day&&o.minute>=from&&got.minute>=from+LATE?got.day:null;
  }catch{return null}
+}
+// 일봉이 가장 최근에 끝난 거래일의 것인지: 직전 거래일의 봉을 그날 마감 뒤에 받았고, 그 뒤로 정규장이 열리지 않았을 때만 true.
+// 일봉에는 마감이 아니라 그날 개장 시각(또는 0시)이 적히므로 날짜로 본다. 장중에 받은 봉은 그날 종가가 아니라서 받은 시각도 본다.
+function latestBar(market,barAt,receivedAt,at=Date.now()){
+ if(!ZONE[market]||![barAt,receivedAt].every(t=>Number.isFinite(t)&&t>0&&t<=at))return false;
+ const id=market==='KR'?'^KS11':'^GSPC';if(!off(market,at)&&!beforeOpen(id,at))return false;
+ const last=lastDay(market,at),got=clock(market,receivedAt);
+ return clock(market,barAt).day===last&&(got.day>last||got.day===last&&got.minute>=closeSpan(id,last)[0]);
 }
 // 이 시각의 거래일 뒤로 국내 지수 선물의 낮 장이 아직 열리지 않았는지(쉬는 날이거나 개장 전이고, 직전 거래일의 것). 선물은 주식보다 15분 먼저 연다.
 function unopenedSince(seen,at=Date.now()){
@@ -215,7 +233,7 @@ function create({now=()=>Date.now(),store=(()=>{try{return root.indexedDB?disk(r
   state:()=>({...stats,held:held.size,bytes,loaded})};
  return Object.freeze(api);
 }
-const api={off,open,lastDay,closeDay,resting,closeOf,unopenedSince,barDay,restSince,indexUrl,urlMarket,actionKey,answerDay,textDay,create};
+const api={off,open,lastDay,closeDay,resting,closeOf,latestClose,latestBar,unopenedSince,barDay,restSince,indexUrl,urlMarket,actionKey,answerDay,textDay,create};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else{root.MYInvestMarketRestV1=api;if(!root.__MYINVEST_TEST_NO_AUTOSTART)api.shared=create()}
 })(globalThis);
